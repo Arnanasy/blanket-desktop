@@ -70,6 +70,37 @@ RECENT_SCAN_TTL = 2.5      # 最新文件扫描最小间隔（秒）
 MAX_RECENT = 8
 DEFAULT_GROUPS = ('常用工具', '临时文件')
 
+BAR_SECTIONS = (
+    ('quick', '快捷开关'),
+    ('countdown', '🍅 番茄钟'),
+    ('files', '⚡ 文件速取'),
+    ('notes', '📝 随手便签'),
+    ('groups', '📁 自定义分组'),
+)
+BAR_SECTION_KEYS = tuple(k for k, _ in BAR_SECTIONS)
+DEFAULT_BAR_VISIBLE = {k: True for k in BAR_SECTION_KEYS}
+DEFAULT_BAR_COLLAPSED = {'quick': False, 'countdown': False, 'files': False, 'notes': False, 'groups': True}
+
+
+def sanitize_bar_sections(raw):
+    """清洗模块显隐配置，异常字段回退默认显示。"""
+    res = DEFAULT_BAR_VISIBLE.copy()
+    if isinstance(raw, dict):
+        for k in BAR_SECTION_KEYS:
+            if k in raw and isinstance(raw[k], bool):
+                res[k] = raw[k]
+    return res
+
+
+def sanitize_bar_collapsed(raw):
+    """清洗各模块折叠状态配置。"""
+    res = DEFAULT_BAR_COLLAPSED.copy()
+    if isinstance(raw, dict):
+        for k in BAR_SECTION_KEYS:
+            if k in raw and isinstance(raw[k], bool):
+                res[k] = raw[k]
+    return res
+
 
 def _clip(text, limit=22):
     s = str(text or '')
@@ -99,7 +130,9 @@ class LauncherBar:
 
         self.enabled = tk.BooleanVar(value=bool(cfg.get('bar', True)))
         self.expanded = set()
-        self.groups_section_open = False
+        self.section_visible = sanitize_bar_sections(cfg.get('bar_sections'))
+        self.collapsed = sanitize_bar_collapsed(cfg.get('bar_collapsed'))
+        self._section_vars = {}
         self.busy = False            # 模态对话框打开期间为 True：不收起、不响应桌面点击
         self._note_focused = False   # 正在便签输入框打字时保持抽屉展开，绝不吞字
         self._note_focus_at = 0.0    # 点击激活便签输入框的时刻（提供前台切换宽限期）
@@ -127,8 +160,11 @@ class LauncherBar:
         self.awake_btn = None
         self.monitor_pin_btn = None
         self.countdown_label = None
+        self.countdown_fold_btn = None
         self.files_box = None
         self.note_input = None
+        self._tip_win = None
+        self._tip_job = None
         self.scroll_canvas = None
         self.scrollbar = None
         self.body = None
@@ -148,6 +184,14 @@ class LauncherBar:
         add_exstyle(self.hwnd, WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
         self.render()
 
+    @property
+    def groups_section_open(self):
+        return not self.collapsed.get('groups', True)
+
+    @groups_section_open.setter
+    def groups_section_open(self, value):
+        self.collapsed['groups'] = not bool(value)
+
     def _set_noactivate(self, noactivate):
         if not self.hwnd:
             return
@@ -159,6 +203,7 @@ class LauncherBar:
     def close(self):
         """程序退出时释放屏幕常亮状态并停止文件后台回调。"""
         self._closed = True
+        self._hide_tip()
         if self._file_poll_job is not None:
             try:
                 self.win.after_cancel(self._file_poll_job)
@@ -169,8 +214,58 @@ class LauncherBar:
 
     def _dismiss(self):
         self._note_focused = False
+        self._hide_tip()
         self._set_noactivate(True)
         self.win.withdraw()
+
+    def _hide_tip(self):
+        if self._tip_job is not None:
+            try:
+                self.win.after_cancel(self._tip_job)
+            except tk.TclError:
+                pass
+            self._tip_job = None
+        if self._tip_win is not None:
+            try:
+                if self._tip_win.winfo_exists():
+                    self._tip_win.destroy()
+            except tk.TclError:
+                pass
+            self._tip_win = None
+
+    def _show_tip(self, widget, text):
+        self._hide_tip()
+        if self._closed or not text or not widget.winfo_exists() or not self.win.winfo_viewable():
+            return
+        tip = self._tip_win = tk.Toplevel(self.win)
+        tip.withdraw()
+        tip.overrideredirect(True)
+        tip.attributes('-topmost', True)
+        tip.configure(bg=self._c('item_bg'), highlightbackground=self._c('accent'), highlightthickness=1)
+        tk.Label(
+            tip, text=text, bg=self._c('item_bg'), fg=self._c('fg'),
+            font=self._f(-1), padx=8, pady=3,
+        ).pack()
+        tip.update_idletasks()
+        wx = widget.winfo_rootx()
+        wy = widget.winfo_rooty() + widget.winfo_height() + 4
+        wl, wt, wr, wb = bounds(wx, wy, work=True)
+        tw, th = tip.winfo_reqwidth(), tip.winfo_reqheight()
+        tx = max(wl + 4, min(wx, wr - tw - 4))
+        ty = wy if wy + th <= wb - 4 else max(wt + 4, widget.winfo_rooty() - th - 4)
+        tip.geometry(f'+{tx}+{ty}')
+        hwnd = toplevel_hwnd(tip)
+        add_exstyle(hwnd, WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW)
+        tip.deiconify()
+
+    def _bind_tip(self, widget, text):
+        def on_enter(_e):
+            self._hide_tip()
+            if not self._closed:
+                self._tip_job = self.win.after(420, lambda: self._show_tip(widget, text))
+        widget.bind('<Enter>', on_enter, add='+')
+        widget.bind('<Leave>', lambda _e: self._hide_tip(), add='+')
+        widget.bind('<ButtonPress>', lambda _e: self._hide_tip(), add='+')
 
     # ------------------------------------------------------------ 视觉小组件构建
     def _c(self, key):
@@ -191,8 +286,8 @@ class LauncherBar:
     def _card(self, title=None, action_text=None, action_cmd=None):
         cbg = self._c('card_bg')
         parent = self.body if self.body is not None else self.win
-        frame = tk.Frame(parent, bg=cbg, padx=10, pady=8)
-        frame.pack(fill='x', padx=8, pady=(6, 0))
+        frame = tk.Frame(parent, bg=cbg, padx=9, pady=6)
+        frame.pack(fill='x', padx=8, pady=(5, 0))
         if title:
             hdr = tk.Frame(frame, bg=cbg)
             hdr.pack(fill='x', pady=(0, 4))
@@ -207,6 +302,55 @@ class LauncherBar:
                 ).pack(side='right')
         return frame
 
+    def toggle_section(self, key):
+        """折叠或展开指定功能模块，并持久化记忆状态。"""
+        if key not in BAR_SECTION_KEYS:
+            return
+        self.collapsed[key] = not self.collapsed.get(key, False)
+        self.widgets.queue_save()
+        self.render()
+        self._refresh_if_visible()
+
+    def _section_card(self, key, title, action_text=None, action_cmd=None, hint_text=None):
+        """构建带折叠开关（▾/▸）的极简卡片；若已折叠仅展示单行标题并返回 (frame, None, fold_btn)。"""
+        cbg = self._c('card_bg')
+        ibg = self._c('item_bg')
+        fg = self._c('fg')
+        mfg = self._c('muted_fg')
+        acc = self._c('accent')
+        collapsed = bool(self.collapsed.get(key, False))
+        parent = self.body if self.body is not None else self.win
+        frame = tk.Frame(parent, bg=cbg, padx=9, pady=5 if collapsed else 6)
+        frame.pack(fill='x', padx=8, pady=(5, 0))
+
+        hdr = tk.Frame(frame, bg=cbg)
+        hdr.pack(fill='x', pady=(0, 0 if collapsed else 4))
+        fold_btn = tk.Button(
+            hdr, text=('▸ ' if collapsed else '▾ ') + title,
+            command=lambda k=key: self.toggle_section(k),
+            bg=cbg, fg=acc if not collapsed else mfg,
+            activebackground=ibg, activeforeground=fg,
+            font=self._f(-1, bold=True), relief='flat', borderwidth=0,
+            anchor='w', padx=0, pady=0, cursor='hand2',
+        )
+        fold_btn.pack(side='left', fill='x', expand=True)
+        if action_text and action_cmd:
+            tk.Button(
+                hdr, text=action_text, command=action_cmd,
+                bg=cbg, fg=acc, activebackground=ibg, activeforeground=fg,
+                font=self._f(-1), relief='flat', borderwidth=0, padx=4, pady=0, cursor='hand2',
+            ).pack(side='right')
+        elif hint_text and not collapsed:
+            tk.Label(
+                hdr, text=hint_text, bg=cbg, fg=mfg,
+                font=self._f(-2), anchor='e',
+            ).pack(side='right')
+        if collapsed:
+            return frame, None, fold_btn
+        body = tk.Frame(frame, bg=cbg)
+        body.pack(fill='x')
+        return frame, body, fold_btn
+
     def _on_mousewheel(self, event):
         if self._scrollable and self.scroll_canvas is not None and event.delta:
             self.scroll_canvas.yview_scroll(-1 if event.delta > 0 else 1, 'units')
@@ -220,14 +364,14 @@ class LauncherBar:
         except tk.TclError:
             pass
 
-    def _pill_btn(self, parent, text, command, bg=None, fg=None):
+    def _pill_btn(self, parent, text, command, bg=None, fg=None, pady=4, padx=5):
         bg = self._c('item_bg') if bg is None else bg
         fg = self._c('fg') if fg is None else fg
         return tk.Button(
             parent, text=text, command=command, bg=bg, fg=fg,
             activebackground=self._c('accent'), activeforeground='white',
             font=self._f(0), relief='flat', borderwidth=0,
-            cursor='hand2', pady=5, padx=6,
+            cursor='hand2', pady=pady, padx=padx,
         )
 
     def render(self):
@@ -271,202 +415,230 @@ class LauncherBar:
         self.body = tk.Frame(self.scroll_canvas, bg=bg)
         self._body_win_id = self.scroll_canvas.create_window((0, 0), window=self.body, anchor='nw')
 
-        # 1. 顶部快捷控制开关（2x2 网格）
-        top_card = self._card('快捷开关')
-        grid = tk.Frame(top_card, bg=cbg)
-        grid.pack(fill='x')
-        grid.columnconfigure((0, 1), weight=1, uniform='qbtn')
+        self.awake_btn = None
+        self.theme_item = None
+        self.monitor_pin_btn = None
+        self.countdown_label = None
+        self.countdown_fold_btn = None
+        self.files_box = None
+        self.note_input = None
+        self._file_tab_btns = {}
 
-        awake_on = self.awake.active
-        self.awake_btn = self._pill_btn(
-            grid,
-            '☕ 常亮开启中' if awake_on else '☕ 屏幕常亮',
-            self._toggle_awake,
-            bg=GREEN_ACTIVE if awake_on else ibg,
-            fg='white' if awake_on else fg,
-        )
-        self.awake_btn.grid(row=0, column=0, sticky='ew', padx=(0, 3), pady=(0, 4))
+        # 1. 极简快捷开关（2 行紧凑布局，支持折叠与隐藏）
+        if self.section_visible.get('quick', True):
+            _qc, q_body, _qb = self._section_card('quick', '快捷开关')
+            if q_body is not None:
+                grid = tk.Frame(q_body, bg=cbg)
+                grid.pack(fill='x')
+                grid.columnconfigure((0, 1, 2, 3), weight=1, uniform='qbtn')
 
-        off_btn = self._pill_btn(grid, '🌙 一键息屏', self._sleep_screen)
-        off_btn.grid(row=0, column=1, sticky='ew', padx=(3, 0), pady=(0, 4))
+                awake_on = self.awake.active
+                self.awake_btn = self._pill_btn(
+                    grid,
+                    '☕ 常亮中' if awake_on else '☕ 常亮',
+                    self._toggle_awake,
+                    bg=GREEN_ACTIVE if awake_on else ibg,
+                    fg='white' if awake_on else fg,
+                    pady=4, padx=2,
+                )
+                self.awake_btn.grid(row=0, column=0, sticky='ew', padx=(0, 2), pady=(0, 4))
+                self._bind_tip(self.awake_btn, '屏幕常亮防休眠（点击开关）')
 
-        self.theme_item = self._pill_btn(grid, '', self.app.toggle_theme)
-        self.theme_item.grid(row=1, column=0, sticky='ew', padx=(0, 3))
-        self.set_theme_label(self.widgets.theme_button.dark)
+                off_btn = self._pill_btn(grid, '🌙 息屏', self._sleep_screen, pady=4, padx=2)
+                off_btn.grid(row=0, column=1, sticky='ew', padx=2, pady=(0, 4))
+                self._bind_tip(off_btn, '一键息屏（点鼠标或按键盘唤醒）')
 
-        dk_btn = self._pill_btn(grid, '🧰 本地工具箱', self._open_deskkit, fg=acc)
-        dk_btn.grid(row=1, column=1, sticky='ew', padx=(3, 0))
-        dk_btn.bind('<Button-3>', lambda _e: self._pick_deskkit_path())
+                self.theme_item = self._pill_btn(grid, '', self.app.toggle_theme, pady=4, padx=2)
+                self.theme_item.grid(row=0, column=2, sticky='ew', padx=2, pady=(0, 4))
+                self.set_theme_label(self.widgets.theme_button.dark)
+                self._bind_tip(self.theme_item, '切换 Windows 浅色 / 深色主题')
 
-        mon_pinned = self._is_monitor_pinned()
-        self.monitor_pin_btn = self._pill_btn(
-            grid,
-            '📌 监控已置顶（点取消）' if mon_pinned else '📌 监控置顶（游戏可用）',
-            self._toggle_monitor_pin,
-            bg=GREEN_ACTIVE if mon_pinned else ibg,
-            fg='white' if mon_pinned else fg,
-        )
-        self.monitor_pin_btn.grid(row=2, column=0, columnspan=2, sticky='ew', pady=(4, 0))
-        self.monitor_pin_btn.bind('<Button-3>', lambda _e: self._open_monitor_settings())
+                dk_btn = self._pill_btn(grid, '🧰 工具', self._open_deskkit, fg=acc, pady=4, padx=2)
+                dk_btn.grid(row=0, column=3, sticky='ew', padx=(2, 0), pady=(0, 4))
+                dk_btn.bind('<Button-3>', lambda _e: self._pick_deskkit_path())
+                self._bind_tip(dk_btn, '左键打开 DeskKit 工具箱 · 右键重新选择路径')
 
-        # 2. 独立可拖动番茄钟 / 倒计时（附带快捷外观与提示语设置入口）
+                mon_pinned = self._is_monitor_pinned()
+                self.monitor_pin_btn = self._pill_btn(
+                    grid,
+                    '📌 监控已置顶（点取消）' if mon_pinned else '📌 监控置顶（游戏可用）',
+                    self._toggle_monitor_pin,
+                    bg=GREEN_ACTIVE if mon_pinned else ibg,
+                    fg='white' if mon_pinned else fg,
+                    pady=3, padx=4,
+                )
+                self.monitor_pin_btn.grid(row=1, column=0, columnspan=4, sticky='ew')
+                self.monitor_pin_btn.bind('<Button-3>', lambda _e: self._open_monitor_settings())
+                self._bind_tip(self.monitor_pin_btn, '左键切换系统监控置顶 · 右键打开监控外观设置')
+
+        # 2. 独立可拖动番茄钟 / 倒计时（折叠时标题栏仍实时同步倒计时）
         cd_widget = getattr(self.widgets, 'countdown', None)
-        cd_card = self._card(
-            '🍅 番茄钟（开启后可拖动）',
-            action_text='⚙ 设置' if cd_widget is not None else None,
-            action_cmd=(cd_widget.open_settings if cd_widget is not None else None),
-        )
-        if cd_widget is not None and cd_widget.active:
-            row = tk.Frame(cd_card, bg=cbg)
-            row.pack(fill='x')
-            txt = self.widgets.current_countdown_text() or '⏳ 倒计时进行中'
-            self.countdown_label = tk.Label(
-                row, text=txt, bg=cbg, fg=acc,
-                font=self._f(0, bold=True), anchor='w',
+        if self.section_visible.get('countdown', True):
+            cd_active = bool(cd_widget is not None and cd_widget.active)
+            cd_txt = (self.widgets.current_countdown_text() or '⏳ 进行中') if cd_active else ''
+            cd_title = f'🍅 番茄钟 · {cd_txt}' if (cd_active and self.collapsed.get('countdown', False)) else '🍅 番茄钟'
+            _cc, cd_body, self.countdown_fold_btn = self._section_card(
+                'countdown', cd_title,
+                action_text='⚙ 设置' if cd_widget is not None else None,
+                action_cmd=(cd_widget.open_settings if cd_widget is not None else None),
             )
-            self.countdown_label.pack(side='left', fill='x', expand=True)
-            self._pill_btn(row, '取消', self._cancel_timer, bg='#7F1D1D', fg='white').pack(side='right')
-        else:
-            self.countdown_label = None
-            t_row = tk.Frame(cd_card, bg=cbg)
-            t_row.pack(fill='x')
-            t_row.columnconfigure((0, 1, 2, 3), weight=1, uniform='tbtn')
-            for idx, (lbl, mins, tag) in enumerate([
-                ('15分', 15, '倒计时'), ('25分', 25, '专注'), ('45分', 45, '专注'), ('自定义', 0, '倒计时'),
-            ]):
-                cmd = self._custom_timer if mins == 0 else (lambda m=mins, tg=tag: self._start_timer(m, tg))
-                b = self._pill_btn(t_row, lbl, cmd)
-                b.grid(row=0, column=idx, sticky='ew', padx=2)
+            if cd_body is not None:
+                if cd_active:
+                    row = tk.Frame(cd_body, bg=cbg)
+                    row.pack(fill='x')
+                    self.countdown_label = tk.Label(
+                        row, text=cd_txt, bg=cbg, fg=acc,
+                        font=self._f(0, bold=True), anchor='w',
+                    )
+                    self.countdown_label.pack(side='left', fill='x', expand=True)
+                    self._pill_btn(row, '取消', self._cancel_timer, bg='#7F1D1D', fg='white', pady=3).pack(side='right')
+                else:
+                    t_row = tk.Frame(cd_body, bg=cbg)
+                    t_row.pack(fill='x')
+                    t_row.columnconfigure((0, 1, 2, 3), weight=1, uniform='tbtn')
+                    for idx, (lbl, mins, tag) in enumerate([
+                        ('15分', 15, '倒计时'), ('25分', 25, '专注'), ('45分', 45, '专注'), ('自定义', 0, '倒计时'),
+                    ]):
+                        cmd = self._custom_timer if mins == 0 else (lambda m=mins, tg=tag: self._start_timer(m, tg))
+                        b = self._pill_btn(t_row, lbl, cmd, pady=3, padx=2)
+                        b.grid(row=0, column=idx, sticky='ew', padx=2)
 
         # 3. 文件速取双标签（下载/桌面最新 5 个文件 ↔ Windows 全局最近打开 5 个文件）
-        files_card = self._card()
-        tab_row = tk.Frame(files_card, bg=cbg)
-        tab_row.pack(fill='x', pady=(0, 2))
-        tab_row.columnconfigure((0, 1), weight=1, uniform='ftab')
-        self._file_tab_btns = {}
-        for col_idx, (tab_key, tab_text) in enumerate((('fresh', '⚡ 最新下载/桌面'), ('recent', '🕘 最近打开'))):
-            tb = tk.Button(
-                tab_row, text=tab_text, command=lambda k=tab_key: self.switch_files_tab(k),
-                relief='flat', borderwidth=0, padx=6, pady=3, cursor='hand2',
-                activebackground=ibg, activeforeground=fg,
-            )
-            tb.grid(row=0, column=col_idx, sticky='nsew', padx=(0, 2) if col_idx == 0 else (2, 0))
-            self._file_tab_btns[tab_key] = tb
-        self._update_file_tab_styles()
-        tk.Label(
-            files_card, text='左键打开 · 右键定位 · 点复制去粘贴',
-            bg=cbg, fg=mfg, font=self._f(-2), anchor='w',
-        ).pack(fill='x', pady=(0, 4))
-        self.files_box = tk.Frame(files_card, bg=cbg)
-        self.files_box.pack(fill='x')
-        self._populate_files_box()
+        if self.section_visible.get('files', True):
+            tab_name = '最近打开' if self.files_tab == 'recent' else '最新下载/桌面'
+            f_title = f'⚡ 文件速取 · {tab_name}' if self.collapsed.get('files', False) else '⚡ 文件速取'
+            _fc, f_body, _fb = self._section_card('files', f_title, hint_text='左键开 · 右键找 · 点复制')
+            if f_body is not None:
+                tab_row = tk.Frame(f_body, bg=cbg)
+                tab_row.pack(fill='x', pady=(0, 3))
+                tab_row.columnconfigure((0, 1), weight=1, uniform='ftab')
+                for col_idx, (tab_key, tab_text) in enumerate((('fresh', '⚡ 最新下载/桌面'), ('recent', '🕘 最近打开'))):
+                    tb = tk.Button(
+                        tab_row, text=tab_text, command=lambda k=tab_key: self.switch_files_tab(k),
+                        relief='flat', borderwidth=0, padx=6, pady=3, cursor='hand2',
+                        activebackground=ibg, activeforeground=fg,
+                    )
+                    tb.grid(row=0, column=col_idx, sticky='nsew', padx=(0, 2) if col_idx == 0 else (2, 0))
+                    self._file_tab_btns[tab_key] = tb
+                self._update_file_tab_styles()
+                self.files_box = tk.Frame(f_body, bg=cbg)
+                self.files_box.pack(fill='x')
+                self._populate_files_box()
 
-        # 4. 随手便签 / 待办（支持自动换行完整显示长内容，防超长粘贴卡死）
-        note_card = self._card('📝 随手便签（左键划掉 · 右键删除）')
-        note_wrap = max(210, round(240 * max(1.0, getattr(self.widgets, 'ui_scale', 1.0))))
-        for idx, note in enumerate(self.notes):
-            done = note.get('done', False)
-            prefix = '☑ ' if done else '☐ '
-            fg_col = mfg if done else fg
-            nb = tk.Button(
-                note_card, text=prefix + note['text'],
-                command=lambda i=idx: self._toggle_note(i),
-                bg=cbg, fg=fg_col, activebackground=ibg, activeforeground=fg,
-                font=self._f(0, overstrike=done), relief='flat', borderwidth=0,
-                anchor='w', justify='left', wraplength=note_wrap, padx=4, pady=3, cursor='hand2',
-            )
-            nb.pack(fill='x')
-            nb.bind('<Button-3>', lambda _e, i=idx: self._delete_note(i))
+        # 4. 随手便签 / 待办（支持折叠、1 行极简自适应输入框、自动换行完整显示长内容）
+        if self.section_visible.get('notes', True):
+            n_cnt = len(self.notes)
+            n_title = f'📝 随手便签 ({n_cnt})' if (self.collapsed.get('notes', False) and n_cnt) else '📝 随手便签'
+            _nc, note_body, _nb = self._section_card('notes', n_title, hint_text='左键划掉 · 右键删')
+            if note_body is not None:
+                note_wrap = max(210, round(240 * max(1.0, getattr(self.widgets, 'ui_scale', 1.0))))
+                for idx, note in enumerate(self.notes):
+                    done = note.get('done', False)
+                    prefix = '☑ ' if done else '☐ '
+                    fg_col = mfg if done else fg
+                    nb = tk.Button(
+                        note_body, text=prefix + note['text'],
+                        command=lambda i=idx: self._toggle_note(i),
+                        bg=cbg, fg=fg_col, activebackground=ibg, activeforeground=fg,
+                        font=self._f(0, overstrike=done), relief='flat', borderwidth=0,
+                        anchor='w', justify='left', wraplength=note_wrap, padx=4, pady=2, cursor='hand2',
+                    )
+                    nb.pack(fill='x')
+                    nb.bind('<Button-3>', lambda _e, i=idx: self._delete_note(i))
 
-        self.note_input = None
-        if len(self.notes) < MAX_NOTES:
-            in_row = tk.Frame(note_card, bg=cbg)
-            in_row.pack(fill='x', pady=(4, 0))
-            entry = tk.Text(
-                in_row, height=2, width=18, wrap='char', undo=False, maxundo=0,
-                bg=bg, fg=fg, insertbackground=fg, relief='flat', borderwidth=0,
-                highlightthickness=0, padx=6, pady=4, font=self._f(0),
-            )
-            self.note_input = entry
-            draft = self._note_draft.get()
-            if draft:
-                entry.insert('1.0', clean_note_text(draft))
-                self._adjust_note_input_height(entry)
-            entry.pack(side='left', fill='x', expand=True, padx=(0, 4))
-            entry.bind('<Button-1>', lambda _e, w=entry: self._focus_note_entry(w))
-            entry.bind('<Key>', lambda _e: setattr(self, '_note_last_input', time.monotonic()))
-            entry.bind('<KeyRelease>', lambda _e, w=entry: self._sync_note_input(w))
-            entry.bind('<<Paste>>', lambda _e, w=entry: self._on_note_paste(w))
-            entry.bind('<Control-a>', lambda _e, w=entry: self._select_all_note(w))
-            entry.bind('<Control-A>', lambda _e, w=entry: self._select_all_note(w))
-            entry.bind('<FocusIn>', lambda _e: self._on_note_focus_in())
-            entry.bind('<FocusOut>', lambda _e: setattr(self, '_note_focused', False))
-            entry.bind('<Return>', lambda _e: self._on_note_return())
-            self._pill_btn(in_row, '＋添加', self._add_note, bg='#2563EB', fg='white').pack(side='right', anchor='s')
+                if len(self.notes) < MAX_NOTES:
+                    in_row = tk.Frame(note_body, bg=cbg)
+                    in_row.pack(fill='x', pady=(4, 0))
+                    entry = tk.Text(
+                        in_row, height=1, width=18, wrap='char', undo=False, maxundo=0,
+                        bg=bg, fg=fg, insertbackground=fg, relief='flat', borderwidth=0,
+                        highlightthickness=0, padx=6, pady=4, font=self._f(0),
+                    )
+                    self.note_input = entry
+                    draft = self._note_draft.get()
+                    if draft:
+                        entry.insert('1.0', clean_note_text(draft))
+                        self._adjust_note_input_height(entry)
+                    entry.pack(side='left', fill='x', expand=True, padx=(0, 4))
+                    entry.bind('<Button-1>', lambda _e, w=entry: self._focus_note_entry(w))
+                    entry.bind('<Key>', lambda _e: setattr(self, '_note_last_input', time.monotonic()))
+                    entry.bind('<KeyRelease>', lambda _e, w=entry: self._sync_note_input(w))
+                    entry.bind('<<Paste>>', lambda _e, w=entry: self._on_note_paste(w))
+                    entry.bind('<Control-a>', lambda _e, w=entry: self._select_all_note(w))
+                    entry.bind('<Control-A>', lambda _e, w=entry: self._select_all_note(w))
+                    entry.bind('<FocusIn>', lambda _e: self._on_note_focus_in())
+                    entry.bind('<FocusOut>', lambda _e: setattr(self, '_note_focused', False))
+                    entry.bind('<Return>', lambda _e: self._on_note_return())
+                    self._pill_btn(in_row, '＋添加', self._add_note, bg='#2563EB', fg='white', pady=3).pack(side='right', anchor='s')
 
-        # 5. 可折叠的自定义分组（按需展开，平时仅占 1 行保持清爽）
-        grp_card = self._card()
-        toggle_txt = ('▾ ' if self.groups_section_open else '▸ ') + '自定义常用分组'
-        tk.Button(
-            grp_card, text=toggle_txt, command=self._toggle_groups_section,
-            bg=cbg, fg=acc, activebackground=ibg, activeforeground=fg,
-            font=self._f(0, bold=True), relief='flat', anchor='w', padx=2, pady=2, cursor='hand2',
-        ).pack(fill='x')
+        # 5. 可折叠的自定义分组（默认折叠仅占 1 行）
+        if self.section_visible.get('groups', True):
+            _gc, grp_body, _gb = self._section_card('groups', '📁 自定义常用分组')
+            if grp_body is not None:
+                for name, paths in self.groups.items():
+                    hdr = tk.Button(
+                        grp_body, text=('  ▾ ' if name in self.expanded else '  ▸ ') + name,
+                        command=lambda n=name: self.fold(n),
+                        bg=cbg, fg=fg, activebackground=ibg, activeforeground=fg,
+                        font=self._f(0), relief='flat', anchor='w', pady=2, cursor='hand2',
+                    )
+                    hdr.pack(fill='x')
+                    if name not in DEFAULT_GROUPS:
+                        hdr.bind('<Button-3>', lambda _e, n=name: self.delete_group(n))
+                    if name in self.expanded:
+                        for path in paths:
+                            icon = '📁 ' if os.path.isdir(path) else '📄 '
+                            label_txt = Path(path).name if os.path.isdir(path) else Path(path).stem
+                            b = tk.Button(
+                                grp_body, text='    ' + icon + _clip(label_txt, 18),
+                                command=lambda p=path: self.open(p),
+                                bg=ibg, fg=fg, activebackground=acc, activeforeground='white',
+                                font=self._f(-1), relief='flat', anchor='w', padx=8, pady=3, cursor='hand2',
+                            )
+                            b.pack(fill='x', pady=1)
+                            b.bind('<Button-3>', lambda _e, n=name, p=path: self.remove(n, p))
+                        act_r = tk.Frame(grp_body, bg=cbg)
+                        act_r.pack(fill='x', pady=2)
+                        self._pill_btn(act_r, '＋软件/文件', lambda n=name: self.add(n, False), pady=3).pack(side='left', expand=True, fill='x', padx=(0, 2))
+                        self._pill_btn(act_r, '＋文件夹', lambda n=name: self.add(n, True), pady=3).pack(side='left', expand=True, fill='x', padx=(2, 0))
+                self._pill_btn(grp_body, '＋ 新建分组', self.create_group, pady=3).pack(fill='x', pady=(4, 0))
 
-        if self.groups_section_open:
-            for name, paths in self.groups.items():
-                hdr = tk.Button(
-                    grp_card, text=('  ▾ ' if name in self.expanded else '  ▸ ') + name,
-                    command=lambda n=name: self.fold(n),
-                    bg=cbg, fg=fg, activebackground=ibg, activeforeground=fg,
-                    font=self._f(0), relief='flat', anchor='w', pady=2, cursor='hand2',
-                )
-                hdr.pack(fill='x')
-                if name not in DEFAULT_GROUPS:
-                    hdr.bind('<Button-3>', lambda _e, n=name: self.delete_group(n))
-                if name in self.expanded:
-                    for path in paths:
-                        icon = '📁 ' if os.path.isdir(path) else '📄 '
-                        label_txt = Path(path).name if os.path.isdir(path) else Path(path).stem
-                        b = tk.Button(
-                            grp_card, text='    ' + icon + _clip(label_txt, 18),
-                            command=lambda p=path: self.open(p),
-                            bg=ibg, fg=fg, activebackground=acc, activeforeground='white',
-                            font=self._f(-1), relief='flat', anchor='w', padx=8, pady=3, cursor='hand2',
-                        )
-                        b.pack(fill='x', pady=1)
-                        b.bind('<Button-3>', lambda _e, n=name, p=path: self.remove(n, p))
-                    act_r = tk.Frame(grp_card, bg=cbg)
-                    act_r.pack(fill='x', pady=2)
-                    self._pill_btn(act_r, '＋软件/文件', lambda n=name: self.add(n, False)).pack(side='left', expand=True, fill='x', padx=(0, 2))
-                    self._pill_btn(act_r, '＋文件夹', lambda n=name: self.add(n, True)).pack(side='left', expand=True, fill='x', padx=(2, 0))
-            self._pill_btn(grp_card, '＋ 新建分组', self.create_group).pack(fill='x', pady=(4, 0))
+        if not any(self.section_visible.get(k, True) for k in BAR_SECTION_KEYS):
+            empty_card = self._card()
+            tk.Label(
+                empty_card, text='已隐藏全部模块 · 点底部「🖌️ 外观」可勾选恢复',
+                bg=cbg, fg=mfg, font=self._f(-1), anchor='w',
+            ).pack(fill='x', pady=2)
 
         self._bind_scroll_tree(self.scroll_canvas)
+        self._bind_scroll_tree(self.foot)
         self.win.update_idletasks()
 
     def open_style_settings(self):
-        """打开右侧快捷中枢专属外观与颜色设置窗口（实时预览生效）。"""
+        """打开右侧快捷中枢专属外观、颜色与模块显示设置窗口（实时预览生效）。"""
         if self.style_dialog and self.style_dialog.winfo_exists():
             self.style_dialog.lift()
             return
         w = self.style_dialog = tk.Toplevel(self.widgets.root)
-        w.title('快捷中枢外观与颜色')
+        w.title('快捷中枢外观与模块')
         ui = max(1.0, getattr(self.widgets, 'ui_scale', 1.0))
-        w.geometry(f'{round(410 * ui)}x{round(360 * ui)}')
-        w.minsize(360, 320)
+        w.geometry(f'{round(430 * ui)}x{round(455 * ui)}')
+        w.minsize(380, 410)
 
         pane = ttk.Frame(w, padding=14)
         pane.pack(fill='both', expand=True)
-        ttk.Label(pane, text='右侧快捷中枢外观 · 修改实时生效',
+        ttk.Label(pane, text='右侧快捷中枢外观与模块 · 修改实时生效',
                   font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w', pady=(0, 8))
 
         vars_ = self._style_vars = {}
+        sec_vars = self._section_vars = {}
 
         def apply(*_args):
             self.style['font_size'] = int(vars_['font_size'].get())
             self.style['opacity'] = int(vars_['opacity'].get())
             self.style = sanitize_bar_style(self.style)
+            for sk, sv in sec_vars.items():
+                self.section_visible[sk] = bool(sv.get())
             self.render()
             self._refresh_if_visible()
             self.widgets.queue_save()
@@ -481,6 +653,14 @@ class LauncherBar:
             v = vars_[k] = tk.IntVar(value=self.style[k])
             tk.Scale(row(lbl), from_=lo, to=hi, orient='horizontal', variable=v,
                      command=apply, showvalue=True).pack(side='left', fill='x', expand=True)
+
+        sec_box = ttk.LabelFrame(pane, text='显示模块（不需要的可取消勾选隐藏）', padding=(8, 6))
+        sec_box.pack(fill='x', pady=(6, 4))
+        for idx, (skey, slabel) in enumerate(BAR_SECTIONS):
+            sv = sec_vars[skey] = tk.BooleanVar(value=self.section_visible.get(skey, True))
+            ttk.Checkbutton(sec_box, text=slabel, variable=sv, command=apply).grid(
+                row=idx // 3, column=idx % 3, sticky='w', padx=(0, 10), pady=2,
+            )
 
         def apply_preset(name):
             self.style.update(BAR_STYLE_PRESETS[name])
@@ -510,10 +690,13 @@ class LauncherBar:
             self.style = BAR_STYLE_DEFAULTS.copy()
             vars_['font_size'].set(self.style['font_size'])
             vars_['opacity'].set(self.style['opacity'])
+            for sk, sv in sec_vars.items():
+                sv.set(True)
+                self.section_visible[sk] = True
             apply()
 
         btns = ttk.Frame(pane)
-        btns.pack(fill='x', pady=(14, 0))
+        btns.pack(fill='x', pady=(12, 0))
         ttk.Button(btns, text='恢复默认', command=reset_default).pack(side='left')
         ttk.Button(btns, text='完成', command=w.destroy).pack(side='right')
 
@@ -636,12 +819,26 @@ class LauncherBar:
             self._dismiss()
 
     def refresh_countdown_ui(self, text=None):
-        """同步侧边栏倒计时标签或切换按钮态。"""
+        """同步侧边栏倒计时标签、折叠摘要或切换按钮态。"""
         cd_widget = getattr(self.widgets, 'countdown', None)
         active = bool(cd_widget and cd_widget.active)
-        if active and self.countdown_label is not None and self.countdown_label.winfo_exists():
-            self.countdown_label.configure(text=text or self.widgets.current_countdown_text())
-        elif (not active and self.countdown_label is not None) or (active and self.countdown_label is None):
+        if active:
+            cur_txt = text or self.widgets.current_countdown_text() or '⏳ 进行中'
+            if self.collapsed.get('countdown', False):
+                if self.countdown_fold_btn is not None and self.countdown_fold_btn.winfo_exists():
+                    self.countdown_fold_btn.configure(text=f'▸ 🍅 番茄钟 · {cur_txt}')
+                return
+            if self.countdown_label is not None and self.countdown_label.winfo_exists():
+                self.countdown_label.configure(text=cur_txt)
+                return
+        fold_has_time = bool(
+            self.countdown_fold_btn is not None
+            and self.countdown_fold_btn.winfo_exists()
+            and ' · ' in str(self.countdown_fold_btn.cget('text'))
+        )
+        if (not active and (self.countdown_label is not None or fold_has_time)) or (
+            active and self.countdown_label is None
+        ):
             self.render()
             self._refresh_if_visible()
 
@@ -670,8 +867,8 @@ class LauncherBar:
         if text_widget is None or not text_widget.winfo_exists():
             return
         content = text_widget.get('1.0', 'end-1c')
-        # 粗估显示行数（约每 14 个字符换一行），在 2~4 行之间平滑自适应
-        est_lines = max(2, min(4, 1 + len(content) // 14))
+        # 平时保持 1 行极简高度，字数增多后在 1~4 行之间平滑自适应
+        est_lines = max(1, min(4, 1 + max(0, len(content) - 1) // 14))
         if int(text_widget.cget('height')) != est_lines:
             text_widget.configure(height=est_lines)
             self._refresh_if_visible()
@@ -939,17 +1136,19 @@ class LauncherBar:
 
     def set_theme_label(self, dark):
         if self.theme_item is not None and self.theme_item.winfo_exists():
-            self.theme_item.configure(text=('☀ 切浅色' if dark else '☾ 切深色'))
+            self.theme_item.configure(text=('☀ 浅色' if dark else '☾ 深色'))
 
     def recolor(self, accent):
         """快捷中枢使用自身独立外观配色（self.style），忽略系统强调色轮询以避免重建打断便签输入。"""
         return
 
     def _reposition(self, anchor_x, anchor_y):
-        """按所在显示器工作区重新计算启动栏尺寸、自适应启用滚动并贴右边缘居中定位。"""
+        """按所在显示器工作区重新计算启动栏尺寸、限高自适应滚动并贴右边缘居中定位。"""
         self.win.update_idletasks()
         wl, wt, wr, wb = bounds(anchor_x, anchor_y, work=True)
-        max_win_h = max(220, wb - wt - 16)
+        work_h = wb - wt
+        # 限制抽屉最高不超过工作区约 68%，保持悬浮轻盈感，超出自动开启平滑滚动
+        max_win_h = max(220, min(work_h - 16, max(round(work_h * 0.68), round(380 * self.widgets.ui_scale))))
         min_w = round(300 * self.widgets.ui_scale)
 
         if self.body is not None and self.foot is not None and self.scroll_canvas is not None:
@@ -985,9 +1184,7 @@ class LauncherBar:
                              self.win.winfo_y() + self.win.winfo_height() // 2)
 
     def _toggle_groups_section(self):
-        self.groups_section_open = not self.groups_section_open
-        self.render()
-        self._refresh_if_visible()
+        self.toggle_section('groups')
 
     def fold(self, name):
         self.expanded.symmetric_difference_update({name})

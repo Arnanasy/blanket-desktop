@@ -1043,13 +1043,41 @@ class TestClockExtrasAndLayout(unittest.TestCase):
             bar._add_note()
             self.assertEqual(len(bar.notes[-1]['text']), lb.MAX_NOTE_LEN)
             # 确认渲染出的便签按钮启用了自动换行且完整包含第 30 个字以后内容（无 … 截断）
+            def iter_widgets(node):
+                for ch in node.winfo_children():
+                    yield ch
+                    yield from iter_widgets(ch)
+
             note_btns = [
-                w for f in bar.body.winfo_children() for w in f.winfo_children()
+                w for w in iter_widgets(bar.body)
                 if isinstance(w, tk.Button) and str(w.cget('text')).startswith('☐ 重要事项')
             ]
             self.assertEqual(len(note_btns), 1)
             self.assertEqual(note_btns[0].cget('text'), '☐ ' + bar.notes[-1]['text'])
             self.assertGreater(int(note_btns[0].cget('wraplength')), 150)
+
+            # 2d. 折叠与可选模块开关：任意卡片折叠后变单行且高度明显下降，隐藏模块不渲染，全隐藏显示恢复提示
+            self.assertEqual(lb.sanitize_bar_sections('bad'), lb.DEFAULT_BAR_VISIBLE)
+            self.assertEqual(lb.sanitize_bar_collapsed({'notes': 'yes'}), lb.DEFAULT_BAR_COLLAPSED)
+            bar.win.update_idletasks()
+            expanded_h = bar.body.winfo_reqheight()
+            bar.toggle_section('notes')
+            bar.toggle_section('files')
+            bar.win.update_idletasks()
+            collapsed_h = bar.body.winfo_reqheight()
+            self.assertLess(collapsed_h, expanded_h)
+            fold_titles = [
+                w.cget('text') for w in iter_widgets(bar.body)
+                if isinstance(w, tk.Button) and str(w.cget('text')).startswith('▸ ')
+            ]
+            self.assertTrue(any('随手便签 (10)' in t for t in fold_titles))
+            self.assertTrue(any('文件速取' in t for t in fold_titles))
+
+            for sk in lb.BAR_SECTION_KEYS:
+                bar.section_visible[sk] = False
+            bar.render()
+            all_labels = [w.cget('text') for w in iter_widgets(bar.body) if isinstance(w, tk.Label)]
+            self.assertTrue(any('已隐藏全部模块' in t for t in all_labels))
 
             bar.close()
             # 关闭后即使迟到回调到达也应安全忽略
