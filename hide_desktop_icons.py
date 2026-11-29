@@ -1125,8 +1125,8 @@ def main():
 
     try:
         root = tk.Tk()
-        if start_minimized:
-            root.withdraw()
+        # 先隐藏再构建组件并计算居中坐标，避免窗口先在默认左上角闪一下再跳到屏幕中间
+        root.withdraw()
         guard = desktop_recovery.start()
         app = App(root, show_event)
         app.recovery_guard = guard
@@ -1139,8 +1139,8 @@ def main():
         x = (root.winfo_screenwidth() - w) // 2
         y = (screen_h - h) // 4
         root.geometry(f'{w}x{h}+{x}+{y}')
-        if start_minimized:
-            root.withdraw()
+        if not start_minimized:
+            root.deiconify()
         root.mainloop()
     finally:
         kernel32.CloseHandle(show_event)
