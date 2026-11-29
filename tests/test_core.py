@@ -647,6 +647,9 @@ class TestClockExtrasAndLayout(unittest.TestCase):
             self.assertEqual(found.resolve(), dk_cmd.resolve())
 
         # 随手便签清洗与条数/长度边界
+        self.assertEqual(qh.clean_note_text(None), '')
+        self.assertEqual(qh.clean_note_text('第一行\r\n\t第二行\x00  第三行'), '第一行 第二行 第三行')
+        self.assertEqual(len(qh.clean_note_text('长' * 5000)), qh.MAX_NOTE_LEN)
         notes = qh.sanitize_notes([
             '  取快递 5-2-108  ',
             {'text': '下午三点开会', 'done': 1},
@@ -1025,6 +1028,29 @@ class TestClockExtrasAndLayout(unittest.TestCase):
                 wait_file_scan()
                 empty_texts = [w.cget('text') for w in bar.files_box.winfo_children() if hasattr(w, 'cget')]
                 self.assertEqual(empty_texts, ['桌面与下载暂无近期新文件'])
+
+            # 2c. 便签超长多行粘贴保护与自动换行完整展示（不再 22 字截断看不见）
+            # 剪贴板无文本（如刚复制了文件）时粘贴安全忽略
+            with mock.patch.object(bar.win, 'clipboard_get', side_effect=tk.TclError('empty')):
+                self.assertEqual(bar._on_note_paste(bar.note_input), 'break')
+            huge_clip = ('重要事项提醒第一行\n第二行详细地址和联系人电话确认' * 120)
+            with mock.patch.object(bar.win, 'clipboard_get', return_value=huge_clip):
+                res = bar._on_note_paste(bar.note_input)
+                self.assertEqual(res, 'break')
+            pasted_val = bar.note_input.get('1.0', 'end-1c')
+            self.assertEqual(len(pasted_val), lb.MAX_NOTE_LEN)
+            self.assertNotIn('\n', pasted_val)
+            bar._add_note()
+            self.assertEqual(len(bar.notes[-1]['text']), lb.MAX_NOTE_LEN)
+            # 确认渲染出的便签按钮启用了自动换行且完整包含第 30 个字以后内容（无 … 截断）
+            note_btns = [
+                w for f in bar.body.winfo_children() for w in f.winfo_children()
+                if isinstance(w, tk.Button) and str(w.cget('text')).startswith('☐ 重要事项')
+            ]
+            self.assertEqual(len(note_btns), 1)
+            self.assertEqual(note_btns[0].cget('text'), '☐ ' + bar.notes[-1]['text'])
+            self.assertGreater(int(note_btns[0].cget('wraplength')), 150)
+
             bar.close()
             # 关闭后即使迟到回调到达也应安全忽略
             bar._on_file_scan_done('recent', sample_opened, ok=True)

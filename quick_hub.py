@@ -39,7 +39,7 @@ _EXT_ICONS = {
 }
 
 MAX_NOTES = 10
-MAX_NOTE_LEN = 60
+MAX_NOTE_LEN = 200
 
 
 def _user_folder(reg_name, fallback_sub):
@@ -402,6 +402,16 @@ def copy_path_to_clipboard(path_str, owner_hwnd=None):
         user32.CloseClipboard()
 
 
+def clean_note_text(raw, limit=MAX_NOTE_LEN):
+    """安全清洗单条便签文本（先截断防超长卡顿，剔除控制字符并折叠换行为空格）。"""
+    if not isinstance(raw, str):
+        return ''
+    limit = max(1, int(limit))
+    head = raw[:max(limit * 4, 800)]
+    safe = ''.join(' ' if (ord(ch) < 32 or ord(ch) == 127) else ch for ch in head)
+    return ' '.join(safe.split())[:limit]
+
+
 def sanitize_notes(raw):
     """清洗随手便签列表，过滤损坏项并限制条数与字数。"""
     if not isinstance(raw, list):
@@ -409,11 +419,14 @@ def sanitize_notes(raw):
     cleaned = []
     for item in raw:
         if isinstance(item, dict):
-            txt = str(item.get('text', '')).strip()[:MAX_NOTE_LEN]
+            raw_txt = item.get('text')
+            txt = clean_note_text(raw_txt if isinstance(raw_txt, str) else '')
             if txt:
                 cleaned.append({'text': txt, 'done': bool(item.get('done', False))})
-        elif isinstance(item, str) and item.strip():
-            cleaned.append({'text': item.strip()[:MAX_NOTE_LEN], 'done': False})
+        elif isinstance(item, str):
+            txt = clean_note_text(item)
+            if txt:
+                cleaned.append({'text': txt, 'done': False})
         if len(cleaned) >= MAX_NOTES:
             break
     return cleaned

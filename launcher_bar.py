@@ -16,10 +16,10 @@ from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
 
 from display_geometry import bounds
 from preferences import APP_DIR
-from quick_hub import (MAX_NOTES, MAX_NOTE_LEN, KeepAwake, copy_file_to_clipboard,
-                       copy_path_to_clipboard, launch_deskkit, reveal_in_explorer,
-                       sanitize_notes, scan_opened_recent_files, scan_recent_files,
-                       turn_off_monitors)
+from quick_hub import (MAX_NOTES, MAX_NOTE_LEN, KeepAwake, clean_note_text,
+                       copy_file_to_clipboard, copy_path_to_clipboard, launch_deskkit,
+                       reveal_in_explorer, sanitize_notes, scan_opened_recent_files,
+                       scan_recent_files, turn_off_monitors)
 from win32 import (user32, GetWindowLongPtr, SetWindowLongPtr, add_exstyle, is_own_window,
                    toplevel_hwnd, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW)
 
@@ -128,6 +128,7 @@ class LauncherBar:
         self.monitor_pin_btn = None
         self.countdown_label = None
         self.files_box = None
+        self.note_input = None
         self.scroll_canvas = None
         self.scrollbar = None
         self.body = None
@@ -360,36 +361,48 @@ class LauncherBar:
         self.files_box.pack(fill='x')
         self._populate_files_box()
 
-        # 4. 随手便签 / 待办
+        # 4. 随手便签 / 待办（支持自动换行完整显示长内容，防超长粘贴卡死）
         note_card = self._card('📝 随手便签（左键划掉 · 右键删除）')
+        note_wrap = max(210, round(240 * max(1.0, getattr(self.widgets, 'ui_scale', 1.0))))
         for idx, note in enumerate(self.notes):
             done = note.get('done', False)
             prefix = '☑ ' if done else '☐ '
             fg_col = mfg if done else fg
             nb = tk.Button(
-                note_card, text=prefix + _clip(note['text'], 22),
+                note_card, text=prefix + note['text'],
                 command=lambda i=idx: self._toggle_note(i),
                 bg=cbg, fg=fg_col, activebackground=ibg, activeforeground=fg,
-                font=self._f(0, overstrike=done), relief='flat', borderwidth=0, anchor='w', padx=4, pady=2, cursor='hand2',
+                font=self._f(0, overstrike=done), relief='flat', borderwidth=0,
+                anchor='w', justify='left', wraplength=note_wrap, padx=4, pady=3, cursor='hand2',
             )
             nb.pack(fill='x')
             nb.bind('<Button-3>', lambda _e, i=idx: self._delete_note(i))
 
+        self.note_input = None
         if len(self.notes) < MAX_NOTES:
             in_row = tk.Frame(note_card, bg=cbg)
             in_row.pack(fill='x', pady=(4, 0))
-            entry = tk.Entry(
-                in_row, textvariable=self._note_draft, bg=bg, fg=fg,
-                insertbackground=fg, relief='flat', font=self._f(0),
+            entry = tk.Text(
+                in_row, height=2, width=18, wrap='char', undo=False, maxundo=0,
+                bg=bg, fg=fg, insertbackground=fg, relief='flat', borderwidth=0,
+                highlightthickness=0, padx=6, pady=4, font=self._f(0),
             )
-            entry.pack(side='left', fill='x', expand=True, ipady=4, padx=(0, 4))
+            self.note_input = entry
+            draft = self._note_draft.get()
+            if draft:
+                entry.insert('1.0', clean_note_text(draft))
+                self._adjust_note_input_height(entry)
+            entry.pack(side='left', fill='x', expand=True, padx=(0, 4))
             entry.bind('<Button-1>', lambda _e, w=entry: self._focus_note_entry(w))
             entry.bind('<Key>', lambda _e: setattr(self, '_note_last_input', time.monotonic()))
-            entry.bind('<KeyRelease>', lambda _e: setattr(self, '_note_last_input', time.monotonic()))
+            entry.bind('<KeyRelease>', lambda _e, w=entry: self._sync_note_input(w))
+            entry.bind('<<Paste>>', lambda _e, w=entry: self._on_note_paste(w))
+            entry.bind('<Control-a>', lambda _e, w=entry: self._select_all_note(w))
+            entry.bind('<Control-A>', lambda _e, w=entry: self._select_all_note(w))
             entry.bind('<FocusIn>', lambda _e: self._on_note_focus_in())
             entry.bind('<FocusOut>', lambda _e: setattr(self, '_note_focused', False))
-            entry.bind('<Return>', lambda _e: self._add_note())
-            self._pill_btn(in_row, '＋添加', self._add_note, bg='#2563EB', fg='white').pack(side='right')
+            entry.bind('<Return>', lambda _e: self._on_note_return())
+            self._pill_btn(in_row, '＋添加', self._add_note, bg='#2563EB', fg='white').pack(side='right', anchor='s')
 
         # 5. 可折叠的自定义分组（按需展开，平时仅占 1 行保持清爽）
         grp_card = self._card()
@@ -653,8 +666,67 @@ class LauncherBar:
         except tk.TclError:
             pass
 
+    def _adjust_note_input_height(self, text_widget):
+        if text_widget is None or not text_widget.winfo_exists():
+            return
+        content = text_widget.get('1.0', 'end-1c')
+        # 粗估显示行数（约每 14 个字符换一行），在 2~4 行之间平滑自适应
+        est_lines = max(2, min(4, 1 + len(content) // 14))
+        if int(text_widget.cget('height')) != est_lines:
+            text_widget.configure(height=est_lines)
+            self._refresh_if_visible()
+
+    def _sync_note_input(self, text_widget):
+        self._note_last_input = time.monotonic()
+        if text_widget is None or not text_widget.winfo_exists():
+            return
+        raw = text_widget.get('1.0', 'end-1c')
+        if len(raw) > MAX_NOTE_LEN or any(ord(c) < 32 for c in raw):
+            cleaned = clean_note_text(raw)
+            text_widget.delete('1.0', 'end')
+            if cleaned:
+                text_widget.insert('1.0', cleaned)
+            raw = cleaned
+        self._note_draft.set(raw)
+        self._adjust_note_input_height(text_widget)
+
+    def _on_note_paste(self, text_widget):
+        """拦截 Ctrl+V 粘贴：先清洗并限制字数上限再写入控件，彻底杜绝超长文本导致 Tk 卡死。"""
+        self._note_last_input = time.monotonic()
+        try:
+            clip = self.win.clipboard_get()
+        except tk.TclError:
+            return 'break'
+        pasted = clean_note_text(clip)
+        if not pasted or text_widget is None or not text_widget.winfo_exists():
+            return 'break'
+        try:
+            if text_widget.tag_ranges('sel'):
+                text_widget.delete('sel.first', 'sel.last')
+        except tk.TclError:
+            pass
+        cur_len = len(text_widget.get('1.0', 'end-1c'))
+        remain = MAX_NOTE_LEN - cur_len
+        if remain > 0:
+            text_widget.insert('insert', pasted[:remain])
+        self._sync_note_input(text_widget)
+        return 'break'
+
+    def _select_all_note(self, text_widget):
+        if text_widget is not None and text_widget.winfo_exists():
+            text_widget.tag_add('sel', '1.0', 'end-1c')
+        return 'break'
+
+    def _on_note_return(self):
+        self._add_note()
+        return 'break'
+
     def _add_note(self):
-        txt = self._note_draft.get().strip()[:MAX_NOTE_LEN]
+        if self.note_input is not None and self.note_input.winfo_exists():
+            raw = self.note_input.get('1.0', 'end-1c')
+        else:
+            raw = self._note_draft.get()
+        txt = clean_note_text(raw)
         if not txt or len(self.notes) >= MAX_NOTES:
             return
         self.notes.append({'text': txt, 'done': False})
