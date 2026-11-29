@@ -541,6 +541,80 @@ class TestClockExtrasAndLayout(unittest.TestCase):
             empty_dir.mkdir()
             self.assertEqual(qh.scan_recent_files(limit=5, dir_pairs=[('桌面', empty_dir)]), [])
 
+            # Windows 最近打开文件：空目录 / 不存在目录 / 多噪音过滤 / 去重 / 按打开时间倒序 Top 5
+            self.assertEqual(qh.scan_opened_recent_files(limit=5, recent_dir=empty_dir), [])
+            self.assertEqual(qh.scan_opened_recent_files(limit=5, recent_dir=base / '不存在目录'), [])
+
+            recent_dir = base / 'Recent模拟目录'
+            work_dir = base / '工作文档'
+            recent_dir.mkdir()
+            work_dir.mkdir()
+
+            real_files = []
+            for idx, fname in enumerate([
+                '会议纪要_01.docx', '预算表_02.xlsx', '产品演示_03.pptx',
+                '合同草案_04.pdf', '设计稿_05.png', '旧备忘_06.txt',
+            ]):
+                fp = work_dir / fname
+                fp.write_bytes(b'data')
+                real_files.append(fp)
+
+            lock_doc = work_dir / '~$临时锁文件.docx'
+            lock_doc.write_bytes(b'lock')
+            sub_dir = work_dir / '子文件夹'
+            sub_dir.mkdir()
+            nested_lnk = work_dir / '套娃快捷方式.lnk'
+            nested_lnk.write_bytes(b'lnk')
+            deleted_file = work_dir / '已删除.txt'
+
+            target_map = {}
+
+            def add_lnk(lnk_name, target_str, mtime_val):
+                lp = recent_dir / lnk_name
+                lp.write_bytes(b'stub')
+                os.utime(lp, (mtime_val, mtime_val))
+                target_map[str(lp)] = target_str
+
+            # 注入各类噪音与正常条目（验证过滤与去重后仍能补齐 5 条）
+            add_lnk('unc.lnk', r'\\192.168.1.99\share\远端.docx', 5000)
+            add_lnk('folder.lnk', str(sub_dir), 4900)
+            add_lnk('missing.lnk', str(deleted_file), 4800)
+            add_lnk('lock.lnk', str(lock_doc), 4700)
+            add_lnk('nested.lnk', str(nested_lnk), 4600)
+            # 6 个正常文件 + 1 个重复条目，其中最旧的 旧备忘_06.txt 应被 Top 5 截断
+            for idx, fp in enumerate(real_files):
+                add_lnk(f'f_{idx}.lnk', str(fp), 4000 - idx * 100)
+            add_lnk('dup_first.lnk', str(real_files[0]), 3950)
+
+            opened = qh.scan_opened_recent_files(
+                limit=5,
+                recent_dir=recent_dir,
+                resolver=lambda p: target_map.get(str(p), ''),
+            )
+            self.assertEqual(
+                [x['name'] for x in opened],
+                ['会议纪要_01.docx', '预算表_02.xlsx', '产品演示_03.pptx', '合同草案_04.pdf', '设计稿_05.png'],
+            )
+            self.assertEqual(opened[0]['source'], '工作文档')
+            self.assertEqual(opened[0]['icon'], '📘')
+
+            # 使用 Windows 真实 COM 创建并解析含中文路径的 .lnk 快捷方式
+            if sys.platform == 'win32':
+                import subprocess
+                real_lnk_dir = base / '真实Lnk目录'
+                real_lnk_dir.mkdir()
+                real_lnk = real_lnk_dir / '测试中文快捷方式.lnk'
+                ps_cmd = (
+                    f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{str(real_lnk)}');"
+                    f"$s.TargetPath='{str(real_files[0])}';$s.Save()"
+                )
+                proc = subprocess.run(['powershell', '-NoProfile', '-Command', ps_cmd],
+                                      capture_output=True, text=True, timeout=15)
+                if proc.returncode == 0 and real_lnk.is_file():
+                    real_opened = qh.scan_opened_recent_files(limit=5, recent_dir=real_lnk_dir)
+                    self.assertEqual(len(real_opened), 1)
+                    self.assertEqual(Path(real_opened[0]['path']).resolve(), real_files[0].resolve())
+
             # 同级目录下自动探测 DeskKit（无需硬编码路径）
             app_dir = base / '白'
             dk_dir = base / '本地工具箱'
@@ -878,10 +952,12 @@ class TestClockExtrasAndLayout(unittest.TestCase):
             # 2. 右侧快捷抽屉：14 号大字 + 9 条便签 + 展开分组在矮屏幕 (520px 高) 下自动启用滚动且吸底栏完整保留
             bar_cfg = {
                 'bar_style': {'font_size': 14},
+                'files_tab': 'invalid_tab',
                 'notes': [f'待办便签测试条目第 {i} 条' for i in range(9)],
                 'groups': {'常用工具': ['C:\\Windows\\notepad.exe'] * 5},
             }
             bar = lb.LauncherBar(fw, bar_cfg)
+            self.assertEqual(bar.files_tab, 'fresh')
             bar.groups_section_open = True
             bar.expanded.add('常用工具')
             bar.render()
@@ -893,6 +969,31 @@ class TestClockExtrasAndLayout(unittest.TestCase):
                 old_body = bar.body
                 bar.recolor('#123456')
                 self.assertIs(bar.body, old_body)
+
+            # 2b. 文件速取双标签切换（最新下载/桌面 <-> Windows 最近打开）
+            sample_opened = [{
+                'name': '合同审批.pdf',
+                'path': r'C:\Temp\合同审批.pdf',
+                'mtime': 100.0,
+                'source': '文档',
+                'icon': '📕',
+            }]
+            with mock.patch.object(lb, 'scan_opened_recent_files', return_value=sample_opened), \
+                 mock.patch.object(lb, 'scan_recent_files', return_value=[]):
+                bar.switch_files_tab('recent')
+                self.assertEqual(bar.files_tab, 'recent')
+                self.assertEqual(bar._file_tab_btns['recent'].cget('fg'), bar.style['accent'])
+                self.assertEqual(bar._file_tab_btns['fresh'].cget('fg'), bar.style['muted_fg'])
+                row_texts = [
+                    w.cget('text') for row in bar.files_box.winfo_children()
+                    for w in row.winfo_children() if hasattr(w, 'cget')
+                ]
+                self.assertTrue(any('合同审批.pdf' in t for t in row_texts))
+
+                bar.switch_files_tab('fresh')
+                self.assertEqual(bar.files_tab, 'fresh')
+                empty_texts = [w.cget('text') for w in bar.files_box.winfo_children() if hasattr(w, 'cget')]
+                self.assertEqual(empty_texts, ['桌面与下载暂无近期新文件'])
             bar.close()
 
             # 3. 系统监控：裸滚轮不误改透明度，Shift+滚轮改透明度，Ctrl+滚轮改字号

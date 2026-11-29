@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
@@ -16,7 +17,8 @@ import winreg
 from win32 import (user32, kernel32, shell32, ole32, WM_SYSCOMMAND, SC_MONITORPOWER,
                    SMTO_ABORTIFHUNG, ES_CONTINUOUS, ES_SYSTEM_REQUIRED, ES_DISPLAY_REQUIRED,
                    CF_UNICODETEXT, CF_HDROP, DROPEFFECT_COPY, GMEM_MOVEABLE,
-                   COINIT_APARTMENTTHREADED, S_OK, S_FALSE, RPC_E_CHANGED_MODE)
+                   COINIT_APARTMENTTHREADED, S_OK, S_FALSE, RPC_E_CHANGED_MODE,
+                   FOLDERID_Recent, known_folder_path, ShellLinkResolver)
 
 _SHELL_FOLDERS_KEY = r'Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders'
 _DOWNLOADS_GUID = '{374DE290-123F-4565-9164-39C4925E467B}'
@@ -76,6 +78,19 @@ def file_icon(name):
     return _EXT_ICONS.get(Path(name).suffix.lower(), '📄')
 
 
+def _is_clean_file_entry(name, st):
+    """过滤隐藏/系统文件、Office 锁文件、快捷方式与未下完临时文件。"""
+    low = name.lower()
+    if not name or name.startswith(('.', '~$')) or low in _SKIP_NAMES:
+        return False
+    if os.path.splitext(low)[1] in _SKIP_EXTS:
+        return False
+    attrs = getattr(st, 'st_file_attributes', 0)
+    if attrs & (_FILE_ATTR_HIDDEN | _FILE_ATTR_SYSTEM):
+        return False
+    return True
+
+
 def scan_recent_files(limit=5, dir_pairs=None):
     """极速扫描指定目录顶层最新产生的文件（自动过滤隐藏文件、Office 锁文件、快捷方式与未下完临时文件）。"""
     if dir_pairs is None:
@@ -91,20 +106,13 @@ def scan_recent_files(limit=5, dir_pairs=None):
             with os.scandir(p_dir) as it:
                 for entry in it:
                     name = entry.name
-                    low = name.lower()
-                    if not name or name.startswith(('.', '~$')) or low in _SKIP_NAMES:
-                        continue
-                    ext = os.path.splitext(low)[1]
-                    if ext in _SKIP_EXTS:
-                        continue
                     try:
                         if not entry.is_file(follow_symlinks=False):
                             continue
                         st = entry.stat(follow_symlinks=False)
                     except OSError:
                         continue
-                    attrs = getattr(st, 'st_file_attributes', 0)
-                    if attrs & (_FILE_ATTR_HIDDEN | _FILE_ATTR_SYSTEM):
+                    if not _is_clean_file_entry(name, st):
                         continue
                     norm = os.path.normcase(entry.path)
                     if norm in seen_paths:
@@ -122,6 +130,118 @@ def scan_recent_files(limit=5, dir_pairs=None):
 
     candidates.sort(key=lambda item: item['mtime'], reverse=True)
     return candidates[:max(1, int(limit))]
+
+
+def default_recent_dir():
+    """返回 Windows 系统「最近使用的项目 (Recent)」文件夹路径。"""
+    raw = known_folder_path(FOLDERID_Recent)
+    if raw:
+        p = Path(raw)
+        if p.is_dir():
+            return p
+    appdata = os.environ.get('APPDATA', '').strip()
+    if appdata:
+        p = Path(appdata) / 'Microsoft' / 'Windows' / 'Recent'
+        if p.is_dir():
+            return p
+    fb = Path.home() / 'AppData' / 'Roaming' / 'Microsoft' / 'Windows' / 'Recent'
+    return fb if fb.is_dir() else None
+
+
+def _source_label_for_path(target_path, watch_map):
+    """为最近打开文件生成简短来源标签（优先匹配桌面/下载中文名，否则取所在文件夹名）。"""
+    parent = Path(target_path).parent
+    try:
+        norm_parent = os.path.normcase(str(parent.resolve()))
+    except OSError:
+        norm_parent = os.path.normcase(str(parent))
+    if norm_parent in watch_map:
+        return watch_map[norm_parent]
+    return parent.name or str(parent).rstrip('\\/')
+
+
+def scan_opened_recent_files(limit=5, recent_dir=None, resolver=None, max_probe=80):
+    """扫描 Windows 系统级最近打开的真实文件（从 Recent 目录按时间倒序按需解析 .lnk，自动过滤文件夹与失效路径）。"""
+    limit = max(1, int(limit))
+    if recent_dir is None:
+        recent_dir = default_recent_dir()
+    if recent_dir is None:
+        return []
+    r_dir = Path(recent_dir)
+    if not r_dir.is_dir():
+        return []
+
+    lnk_entries = []
+    try:
+        with os.scandir(r_dir) as it:
+            for entry in it:
+                if not entry.name.lower().endswith('.lnk'):
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                lnk_entries.append((st.st_mtime, entry.path))
+    except OSError:
+        return []
+
+    if not lnk_entries:
+        return []
+    lnk_entries.sort(key=lambda item: item[0], reverse=True)
+    probe_entries = lnk_entries[:max(int(max_probe), limit * 12)]
+
+    watch_map = {}
+    for label, folder in default_watch_dirs():
+        try:
+            watch_map[os.path.normcase(str(Path(folder).resolve()))] = label
+        except OSError:
+            pass
+
+    results = []
+    seen_paths = set()
+
+    def _collect(resolve_fn):
+        for opened_mtime, lnk_path in probe_entries:
+            raw_target = resolve_fn(lnk_path)
+            if not raw_target:
+                continue
+            target = os.path.expandvars(str(raw_target).strip())
+            if not target:
+                continue
+            # 跳过网络 UNC 共享路径（断网时 stat/isfile 会严重阻塞界面线程）
+            if target.startswith('\\\\') and not target.startswith('\\\\?\\'):
+                continue
+            try:
+                st = os.stat(target)
+            except OSError:
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            name = os.path.basename(target)
+            if not _is_clean_file_entry(name, st):
+                continue
+            norm = os.path.normcase(os.path.abspath(target))
+            if norm in seen_paths:
+                continue
+            seen_paths.add(norm)
+            results.append({
+                'name': name,
+                'path': os.path.abspath(target),
+                'mtime': opened_mtime,
+                'source': _source_label_for_path(target, watch_map),
+                'icon': file_icon(name),
+            })
+            if len(results) >= limit:
+                break
+
+    if resolver is not None:
+        _collect(resolver)
+    else:
+        with ShellLinkResolver() as com_resolver:
+            _collect(com_resolver.resolve)
+    return results
 
 
 def reveal_in_explorer(path_str):

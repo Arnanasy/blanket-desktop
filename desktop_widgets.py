@@ -258,7 +258,8 @@ class Widgets:
                                          ('line', 'updated', 'place', 'source', 'station', 'point')
                                          if k in self.weather}
         self.cfg.update(groups=self.bar.groups, notes=self.bar.notes, deskkit_path=self.bar.deskkit_path,
-                        bar_style=self.bar.style, clock=self.clock_on.get(), bar=self.bar.enabled.get(),
+                        bar_style=self.bar.style, files_tab=self.bar.files_tab,
+                        clock=self.clock_on.get(), bar=self.bar.enabled.get(),
                         appearance=self.style, adaptive=self.adaptive.get(), recent=self.bar.recent,
                         wallpaper_palettes=self.palettes, theme_btn=self.theme_button.config(),
                         media=self.media.config(), countdown=self.countdown.config())

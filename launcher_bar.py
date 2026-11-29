@@ -16,7 +16,8 @@ from display_geometry import bounds
 from preferences import APP_DIR
 from quick_hub import (MAX_NOTES, MAX_NOTE_LEN, KeepAwake, copy_file_to_clipboard,
                        copy_path_to_clipboard, launch_deskkit, reveal_in_explorer,
-                       sanitize_notes, scan_recent_files, turn_off_monitors)
+                       sanitize_notes, scan_opened_recent_files, scan_recent_files,
+                       turn_off_monitors)
 from win32 import (user32, GetWindowLongPtr, SetWindowLongPtr, add_exstyle, is_own_window,
                    toplevel_hwnd, GWL_EXSTYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW)
 
@@ -105,8 +106,11 @@ class LauncherBar:
         self._note_draft.trace_add('write', lambda *_: setattr(self, '_note_last_input', time.monotonic()))
 
         self.awake = KeepAwake()
+        self.files_tab = cfg.get('files_tab') if cfg.get('files_tab') in ('fresh', 'recent') else 'fresh'
         self.fresh_files = []
-        self._last_file_scan = 0.0
+        self.opened_files = []
+        self._last_file_scans = {'fresh': 0.0, 'recent': 0.0}
+        self._file_tab_btns = {}
 
         self.last_inside = time.monotonic()
         self.edge_since = None
@@ -319,8 +323,25 @@ class LauncherBar:
                 b = self._pill_btn(t_row, lbl, cmd)
                 b.grid(row=0, column=idx, sticky='ew', padx=2)
 
-        # 3. 最新文件速取（自动扫描下载与桌面 Top 5，左键点复制可粘贴到聊天/网页/AI，右键点复制取路径）
-        files_card = self._card('⚡ 最新文件（左键打开 · 右键定位 · 点复制去粘贴）')
+        # 3. 文件速取双标签（下载/桌面最新 5 个文件 ↔ Windows 全局最近打开 5 个文件）
+        files_card = self._card()
+        tab_row = tk.Frame(files_card, bg=cbg)
+        tab_row.pack(fill='x', pady=(0, 2))
+        tab_row.columnconfigure((0, 1), weight=1, uniform='ftab')
+        self._file_tab_btns = {}
+        for col_idx, (tab_key, tab_text) in enumerate((('fresh', '⚡ 最新下载/桌面'), ('recent', '🕘 最近打开'))):
+            tb = tk.Button(
+                tab_row, text=tab_text, command=lambda k=tab_key: self.switch_files_tab(k),
+                relief='flat', borderwidth=0, padx=6, pady=3, cursor='hand2',
+                activebackground=ibg, activeforeground=fg,
+            )
+            tb.grid(row=0, column=col_idx, sticky='ew', padx=(0, 2) if col_idx == 0 else (2, 0))
+            self._file_tab_btns[tab_key] = tb
+        self._update_file_tab_styles()
+        tk.Label(
+            files_card, text='左键打开 · 右键定位 · 点复制去粘贴',
+            bg=cbg, fg=mfg, font=self._f(-2), anchor='w',
+        ).pack(fill='x', pady=(0, 4))
         self.files_box = tk.Frame(files_card, bg=cbg)
         self.files_box.pack(fill='x')
         self._populate_files_box()
@@ -674,6 +695,32 @@ class LauncherBar:
                 if btn_widget.winfo_exists() else None
             ))
 
+    def _update_file_tab_styles(self):
+        cbg = self._c('card_bg')
+        ibg = self._c('item_bg')
+        mfg = self._c('muted_fg')
+        acc = self._c('accent')
+        for key, btn in self._file_tab_btns.items():
+            if btn is None or not btn.winfo_exists():
+                continue
+            active = (key == self.files_tab)
+            btn.configure(
+                bg=ibg if active else cbg,
+                fg=acc if active else mfg,
+                font=self._f(-1, bold=active),
+            )
+
+    def switch_files_tab(self, tab):
+        """在「最新下载/桌面」与「Windows 最近打开」双标签之间切换。"""
+        if tab not in ('fresh', 'recent'):
+            return
+        changed = (self.files_tab != tab)
+        self.files_tab = tab
+        self._update_file_tab_styles()
+        if changed:
+            self.widgets.queue_save()
+        self._refresh_recent_files(force=True, redraw=True)
+
     def _populate_files_box(self):
         if self.files_box is None or not self.files_box.winfo_exists():
             return
@@ -684,16 +731,20 @@ class LauncherBar:
         acc = self._c('accent')
         for child in self.files_box.winfo_children():
             child.destroy()
-        if not self.fresh_files:
-            lbl = tk.Label(self.files_box, text='桌面与下载暂无近期新文件', bg=cbg, fg=mfg,
+        items = self.opened_files if self.files_tab == 'recent' else self.fresh_files
+        if not items:
+            empty_msg = '暂无 Windows 最近打开记录' if self.files_tab == 'recent' else '桌面与下载暂无近期新文件'
+            lbl = tk.Label(self.files_box, text=empty_msg, bg=cbg, fg=mfg,
                            font=self._f(-1), anchor='w')
             lbl.pack(fill='x', pady=2)
             self._bind_scroll_tree(lbl)
             return
-        for item in self.fresh_files:
+        for item in items:
             row = tk.Frame(self.files_box, bg=cbg)
             row.pack(fill='x', pady=1)
-            disp = f"{item['icon']} [{item['source']}] {_clip(item['name'], 14)}"
+            src_lbl = _clip(item['source'], 6) if item.get('source') else ''
+            prefix = f"[{src_lbl}] " if src_lbl else ''
+            disp = f"{item['icon']} {prefix}{_clip(item['name'], 14)}"
             fb = tk.Button(
                 row, text=disp, command=lambda p=item['path']: self.open(p, record_recent=False),
                 bg=ibg, fg=fg, activebackground=acc, activeforeground='white',
@@ -712,16 +763,27 @@ class LauncherBar:
             cp_btn.pack(side='right')
             self._bind_scroll_tree(row)
 
-    def _refresh_recent_files(self, force=False):
+    def _refresh_recent_files(self, force=False, redraw=False):
+        tab = self.files_tab if self.files_tab in ('fresh', 'recent') else 'fresh'
         now = time.monotonic()
-        if not force and now - self._last_file_scan < RECENT_SCAN_TTL:
+        last_scan = self._last_file_scans.get(tab, 0.0)
+        if not force and now - last_scan < RECENT_SCAN_TTL:
+            if redraw:
+                self._populate_files_box()
+                self.win.update_idletasks()
+                self._refresh_if_visible()
             return
-        self._last_file_scan = now
-        latest = scan_recent_files(limit=5)
-        old_paths = [x['path'] for x in self.fresh_files]
+        self._last_file_scans[tab] = now
+        if tab == 'recent':
+            latest = scan_opened_recent_files(limit=5)
+            old_paths = [x['path'] for x in self.opened_files]
+            self.opened_files = latest
+        else:
+            latest = scan_recent_files(limit=5)
+            old_paths = [x['path'] for x in self.fresh_files]
+            self.fresh_files = latest
         new_paths = [x['path'] for x in latest]
-        self.fresh_files = latest
-        if old_paths != new_paths:
+        if redraw or old_paths != new_paths:
             self._populate_files_box()
             self.win.update_idletasks()
             self._refresh_if_visible()

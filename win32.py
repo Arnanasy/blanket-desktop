@@ -160,11 +160,26 @@ COINIT_APARTMENTTHREADED = 0x2
 S_OK = 0
 S_FALSE = 1
 RPC_E_CHANGED_MODE = -2147417850     # 线程已在其他套间初始化，仍可使用
+CLSCTX_INPROC_SERVER = 0x1
+STGM_READ = 0x0
 VT_I4 = 3
 ROLE_SYSTEM_LIST = 0x21
 
 
 # ---------------------------------------------------------------- 结构体
+class GUID(ctypes.Structure):
+    _fields_ = [
+        ('Data1', wintypes.DWORD),
+        ('Data2', wintypes.WORD),
+        ('Data3', wintypes.WORD),
+        ('Data4', ctypes.c_ubyte * 8),
+    ]
+
+
+CLSID_ShellLink = GUID(0x00021401, 0x0000, 0x0000, (ctypes.c_ubyte * 8)(0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46))
+IID_IShellLinkW = GUID(0x000214F9, 0x0000, 0x0000, (ctypes.c_ubyte * 8)(0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46))
+IID_IPersistFile = GUID(0x0000010B, 0x0000, 0x0000, (ctypes.c_ubyte * 8)(0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46))
+FOLDERID_Recent = GUID(0xAE50C081, 0xEBD2, 0x438A, (ctypes.c_ubyte * 8)(0x86, 0x55, 0x8A, 0x09, 0x2E, 0x34, 0x98, 0x7A))
 class MONITORINFO(ctypes.Structure):
     _fields_ = [('cbSize', wintypes.DWORD), ('rcMonitor', RECT),
                 ('rcWork', RECT), ('dwFlags', wintypes.DWORD)]
@@ -387,10 +402,14 @@ _sig(shell32.Shell_NotifyIconW, BOOL, DWORD, ctypes.POINTER(NOTIFYICONDATAW))
 _sig(shell32.ILCreateFromPathW, ctypes.c_void_p, wintypes.LPCWSTR)
 _sig(shell32.ILFree, None, ctypes.c_void_p)
 _sig(shell32.SHOpenFolderAndSelectItems, HRESULT, ctypes.c_void_p, UINT, ctypes.c_void_p, DWORD)
+_sig(shell32.SHGetKnownFolderPath, HRESULT, ctypes.POINTER(GUID), DWORD, H, ctypes.POINTER(ctypes.c_void_p))
 _sig(wtsapi32.WTSRegisterSessionNotification, BOOL, HWND, DWORD)
 _sig(wtsapi32.WTSUnRegisterSessionNotification, BOOL, HWND)
 _sig(ole32.CoInitializeEx, HRESULT, wintypes.LPVOID, DWORD)
 _sig(ole32.CoUninitialize, None)
+_sig(ole32.CoCreateInstance, HRESULT, ctypes.POINTER(GUID), ctypes.c_void_p, DWORD,
+     ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))
+_sig(ole32.CoTaskMemFree, None, ctypes.c_void_p)
 _sig(oleaut32.VariantClear, HRESULT, ctypes.POINTER(VARIANT))
 _sig(oleacc.AccessibleObjectFromPoint, HRESULT, POINT, ctypes.POINTER(ctypes.c_void_p),
      ctypes.POINTER(VARIANT))
@@ -559,3 +578,92 @@ def place_on_desktop(hwnd, x=None, y=None, on_desktop=False, show=False):
         flags |= SWP_NOZORDER
         z = HWND_BOTTOM
     user32.SetWindowPos(hwnd, z, int(x), int(y), 0, 0, flags)
+
+
+def known_folder_path(folder_id):
+    """通过 SHGetKnownFolderPath 读取 Windows 已知系统目录路径，失败返回空字符串。"""
+    p_path = ctypes.c_void_p()
+    hr = shell32.SHGetKnownFolderPath(ctypes.byref(folder_id), 0, None, ctypes.byref(p_path))
+    if hr < 0 or not p_path.value:
+        if p_path.value:
+            ole32.CoTaskMemFree(p_path)
+        return ''
+    try:
+        return ctypes.wstring_at(p_path.value) or ''
+    finally:
+        ole32.CoTaskMemFree(p_path)
+
+
+class ShellLinkResolver:
+    """复用单个 IShellLinkW / IPersistFile COM 实例批量解析 .lnk 目标路径，零子进程弹窗且毫秒级完成。"""
+
+    _QI_TYPE = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p, ctypes.POINTER(GUID), ctypes.POINTER(ctypes.c_void_p))
+    _REL_TYPE = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+    _LOAD_TYPE = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p, wintypes.LPCWSTR, DWORD)
+    _GETPATH_TYPE = ctypes.WINFUNCTYPE(HRESULT, ctypes.c_void_p, wintypes.LPWSTR, INT, ctypes.c_void_p, DWORD)
+
+    def __init__(self):
+        self._hr_init = None
+        self._psl = None
+        self._ppf = None
+        self._load_fn = None
+        self._get_path_fn = None
+        self._buf = ctypes.create_unicode_buffer(1024)
+
+    def __enter__(self):
+        self._hr_init = ole32.CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+        if self._hr_init < 0 and self._hr_init != RPC_E_CHANGED_MODE:
+            return self
+        psl = ctypes.c_void_p()
+        hr = ole32.CoCreateInstance(
+            ctypes.byref(CLSID_ShellLink), None, CLSCTX_INPROC_SERVER,
+            ctypes.byref(IID_IShellLinkW), ctypes.byref(psl),
+        )
+        if hr < 0 or not psl.value:
+            return self
+        self._psl = psl.value
+        vtbl_sl = ctypes.cast(self._psl, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        qi_fn = self._QI_TYPE(vtbl_sl[0])
+        ppf = ctypes.c_void_p()
+        if qi_fn(self._psl, ctypes.byref(IID_IPersistFile), ctypes.byref(ppf)) < 0 or not ppf.value:
+            self._release()
+            return self
+        self._ppf = ppf.value
+        vtbl_pf = ctypes.cast(self._ppf, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        self._load_fn = self._LOAD_TYPE(vtbl_pf[5])      # IPersistFile::Load
+        self._get_path_fn = self._GETPATH_TYPE(vtbl_sl[3])  # IShellLinkW::GetPath
+        return self
+
+    def resolve(self, lnk_path):
+        """解析单个 .lnk 快捷方式指向的本地路径，失败或指向虚拟对象返回空字符串。"""
+        if not self._load_fn or not self._get_path_fn:
+            return ''
+        if self._load_fn(self._ppf, str(lnk_path), STGM_READ) < 0:
+            return ''
+        self._buf[0] = '\0'
+        hr = self._get_path_fn(self._psl, self._buf, len(self._buf), None, 0)
+        if hr < 0:
+            return ''
+        return self._buf.value.strip()
+
+    def _release(self):
+        for ptr in (self._ppf, self._psl):
+            if ptr:
+                vtbl = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                self._REL_TYPE(vtbl[2])(ptr)
+        self._ppf = None
+        self._psl = None
+        self._load_fn = None
+        self._get_path_fn = None
+
+    def __exit__(self, exc_type, exc, tb):
+        self._release()
+        if self._hr_init in (S_OK, S_FALSE):
+            ole32.CoUninitialize()
+        self._hr_init = None
+
+
+def resolve_shortcut_target(lnk_path):
+    """解析单个 .lnk 文件指向的目标路径。"""
+    with ShellLinkResolver() as resolver:
+        return resolver.resolve(lnk_path)
