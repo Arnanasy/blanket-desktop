@@ -7,7 +7,9 @@
 """
 import os
 from pathlib import Path
+import queue
 import re
+import threading
 import time
 import tkinter as tk
 from tkinter import colorchooser, filedialog, messagebox, simpledialog, ttk
@@ -110,6 +112,11 @@ class LauncherBar:
         self.fresh_files = []
         self.opened_files = []
         self._last_file_scans = {'fresh': 0.0, 'recent': 0.0}
+        self._file_scan_done = {'fresh': False, 'recent': False}
+        self._file_scan_inflight = set()
+        self._file_scan_queue = queue.SimpleQueue()
+        self._file_poll_job = None
+        self._closed = False
         self._file_tab_btns = {}
 
         self.last_inside = time.monotonic()
@@ -149,7 +156,14 @@ class LauncherBar:
             SetWindowLongPtr(self.hwnd, GWL_EXSTYLE, target)
 
     def close(self):
-        """程序退出时释放屏幕常亮状态。"""
+        """程序退出时释放屏幕常亮状态并停止文件后台回调。"""
+        self._closed = True
+        if self._file_poll_job is not None:
+            try:
+                self.win.after_cancel(self._file_poll_job)
+            except tk.TclError:
+                pass
+            self._file_poll_job = None
         self.awake.release()
 
     def _dismiss(self):
@@ -335,7 +349,7 @@ class LauncherBar:
                 relief='flat', borderwidth=0, padx=6, pady=3, cursor='hand2',
                 activebackground=ibg, activeforeground=fg,
             )
-            tb.grid(row=0, column=col_idx, sticky='ew', padx=(0, 2) if col_idx == 0 else (2, 0))
+            tb.grid(row=0, column=col_idx, sticky='nsew', padx=(0, 2) if col_idx == 0 else (2, 0))
             self._file_tab_btns[tab_key] = tb
         self._update_file_tab_styles()
         tk.Label(
@@ -733,7 +747,10 @@ class LauncherBar:
             child.destroy()
         items = self.opened_files if self.files_tab == 'recent' else self.fresh_files
         if not items:
-            empty_msg = '暂无 Windows 最近打开记录' if self.files_tab == 'recent' else '桌面与下载暂无近期新文件'
+            if not self._file_scan_done.get(self.files_tab, False):
+                empty_msg = '正在读取最近文件…'
+            else:
+                empty_msg = '暂无 Windows 最近打开记录' if self.files_tab == 'recent' else '桌面与下载暂无近期新文件'
             lbl = tk.Label(self.files_box, text=empty_msg, bg=cbg, fg=mfg,
                            font=self._f(-1), anchor='w')
             lbl.pack(fill='x', pady=2)
@@ -763,30 +780,83 @@ class LauncherBar:
             cp_btn.pack(side='right')
             self._bind_scroll_tree(row)
 
-    def _refresh_recent_files(self, force=False, redraw=False):
-        tab = self.files_tab if self.files_tab in ('fresh', 'recent') else 'fresh'
-        now = time.monotonic()
-        last_scan = self._last_file_scans.get(tab, 0.0)
-        if not force and now - last_scan < RECENT_SCAN_TTL:
-            if redraw:
-                self._populate_files_box()
-                self.win.update_idletasks()
-                self._refresh_if_visible()
+    def _on_file_scan_done(self, tab, latest, ok=True):
+        self._file_scan_inflight.discard(tab)
+        if self._closed or getattr(self.app, '_quitting', False):
             return
-        self._last_file_scans[tab] = now
-        if tab == 'recent':
-            latest = scan_opened_recent_files(limit=5)
-            old_paths = [x['path'] for x in self.opened_files]
-            self.opened_files = latest
-        else:
-            latest = scan_recent_files(limit=5)
-            old_paths = [x['path'] for x in self.fresh_files]
-            self.fresh_files = latest
-        new_paths = [x['path'] for x in latest]
-        if redraw or old_paths != new_paths:
+        try:
+            if not self.win.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        first_done = not self._file_scan_done.get(tab, False)
+        self._file_scan_done[tab] = True
+        changed = False
+        if ok:
+            if tab == 'recent':
+                old_paths = [x['path'] for x in self.opened_files]
+                self.opened_files = latest
+            else:
+                old_paths = [x['path'] for x in self.fresh_files]
+                self.fresh_files = latest
+            changed = (old_paths != [x['path'] for x in latest])
+        if self.files_tab == tab and (first_done or changed):
             self._populate_files_box()
             self.win.update_idletasks()
             self._refresh_if_visible()
+
+    def _drain_file_scans(self):
+        while True:
+            try:
+                tab, latest, ok = self._file_scan_queue.get_nowait()
+            except queue.Empty:
+                break
+            self._on_file_scan_done(tab, latest, ok)
+
+    def _poll_file_scans(self):
+        self._file_poll_job = None
+        self._drain_file_scans()
+        if self._file_scan_inflight and not self._closed and not getattr(self.app, '_quitting', False):
+            try:
+                if self.win.winfo_exists():
+                    self._file_poll_job = self.win.after(25, self._poll_file_scans)
+            except tk.TclError:
+                pass
+
+    def _refresh_recent_files(self, force=False, redraw=False):
+        """异步扫描当前标签对应的最新/最近文件列表，绝不阻塞主界面线程。"""
+        self._drain_file_scans()
+        tab = self.files_tab if self.files_tab in ('fresh', 'recent') else 'fresh'
+        if redraw:
+            self._populate_files_box()
+            self.win.update_idletasks()
+            self._refresh_if_visible()
+        if self._closed or tab in self._file_scan_inflight:
+            return
+        now = time.monotonic()
+        last_scan = self._last_file_scans.get(tab, 0.0)
+        if not force and now - last_scan < RECENT_SCAN_TTL:
+            return
+        self._last_file_scans[tab] = now
+        self._file_scan_inflight.add(tab)
+        scan_fn = scan_opened_recent_files if tab == 'recent' else scan_recent_files
+        out_q = self._file_scan_queue
+
+        def worker():
+            latest = []
+            ok = True
+            try:
+                latest = scan_fn(limit=5)
+            except Exception:
+                ok = False
+            out_q.put((tab, latest, ok))
+
+        threading.Thread(target=worker, daemon=True).start()
+        if self._file_poll_job is None:
+            try:
+                self._file_poll_job = self.win.after(25, self._poll_file_scans)
+            except tk.TclError:
+                pass
 
     def _reveal_file(self, path_str):
         if not reveal_in_explorer(path_str):
@@ -936,6 +1006,7 @@ class LauncherBar:
     # ------------------------------------------------------------ 主循环
     def tick(self, now, p, monitor, blocked, monitor_edge, theme_edge, mouse_held=False):
         """返回本轮是否刚弹出（双阈值防回弹：6px 触发、18px 保持，按住鼠标键或拉滚动条时不误弹）。"""
+        self._drain_file_scans()
         l, t, r, b = monitor
         enabled = self.enabled.get()
         scale = max(1.0, getattr(self.widgets, 'ui_scale', 1.0))

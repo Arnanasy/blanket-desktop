@@ -598,6 +598,27 @@ class TestClockExtrasAndLayout(unittest.TestCase):
             self.assertEqual(opened[0]['source'], '工作文档')
             self.assertEqual(opened[0]['icon'], '📘')
 
+            # 未挂载盘符预检（如已拔出的 U 盘）：绝不触碰 os.stat 避免硬件探测卡顿
+            self.assertFalse(qh._is_local_drive_mounted(r'Y:\离线目录\文件.docx', 1 << 2))
+            self.assertTrue(qh._is_local_drive_mounted(r'C:\Users\demo\文件.docx', 1 << 2))
+            unmounted_dir = base / '未挂载盘符目录'
+            unmounted_dir.mkdir()
+            um_lnk = unmounted_dir / 'offline_usb.lnk'
+            um_lnk.write_bytes(b'stub')
+            real_stat = qh.os.stat
+
+            def guarded_stat(path, *args, **kwargs):
+                if str(path).upper().startswith('Y:'):
+                    raise AssertionError('不应 stat 未挂载盘符')
+                return real_stat(path, *args, **kwargs)
+
+            with mock.patch.object(qh.kernel32, 'GetLogicalDrives', return_value=(1 << 2)), \
+                 mock.patch.object(qh.os, 'stat', side_effect=guarded_stat):
+                self.assertEqual(
+                    qh.scan_opened_recent_files(limit=5, recent_dir=unmounted_dir, resolver=lambda _p: r'Y:\离线\文档.docx'),
+                    [],
+                )
+
             # 使用 Windows 真实 COM 创建并解析含中文路径的 .lnk 快捷方式
             if sys.platform == 'win32':
                 import subprocess
@@ -970,7 +991,7 @@ class TestClockExtrasAndLayout(unittest.TestCase):
                 bar.recolor('#123456')
                 self.assertIs(bar.body, old_body)
 
-            # 2b. 文件速取双标签切换（最新下载/桌面 <-> Windows 最近打开）
+            # 2b. 文件速取双标签切换（最新下载/桌面 <-> Windows 最近打开，异步扫描不卡主线程）
             sample_opened = [{
                 'name': '合同审批.pdf',
                 'path': r'C:\Temp\合同审批.pdf',
@@ -978,12 +999,21 @@ class TestClockExtrasAndLayout(unittest.TestCase):
                 'source': '文档',
                 'icon': '📕',
             }]
+
+            def wait_file_scan():
+                deadline = time.monotonic() + 2.0
+                while bar._file_scan_inflight and time.monotonic() < deadline:
+                    root.update()
+                    time.sleep(0.01)
+                root.update()
+
             with mock.patch.object(lb, 'scan_opened_recent_files', return_value=sample_opened), \
                  mock.patch.object(lb, 'scan_recent_files', return_value=[]):
                 bar.switch_files_tab('recent')
                 self.assertEqual(bar.files_tab, 'recent')
                 self.assertEqual(bar._file_tab_btns['recent'].cget('fg'), bar.style['accent'])
                 self.assertEqual(bar._file_tab_btns['fresh'].cget('fg'), bar.style['muted_fg'])
+                wait_file_scan()
                 row_texts = [
                     w.cget('text') for row in bar.files_box.winfo_children()
                     for w in row.winfo_children() if hasattr(w, 'cget')
@@ -992,9 +1022,12 @@ class TestClockExtrasAndLayout(unittest.TestCase):
 
                 bar.switch_files_tab('fresh')
                 self.assertEqual(bar.files_tab, 'fresh')
+                wait_file_scan()
                 empty_texts = [w.cget('text') for w in bar.files_box.winfo_children() if hasattr(w, 'cget')]
                 self.assertEqual(empty_texts, ['桌面与下载暂无近期新文件'])
             bar.close()
+            # 关闭后即使迟到回调到达也应安全忽略
+            bar._on_file_scan_done('recent', sample_opened, ok=True)
 
             # 3. 系统监控：裸滚轮不误改透明度，Shift+滚轮改透明度，Ctrl+滚轮改字号
             mon = sm.SystemMonitor(fw, lambda x, y, work=True: (0, 0, 1920, 1040))

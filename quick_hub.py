@@ -160,6 +160,17 @@ def _source_label_for_path(target_path, watch_map):
     return parent.name or str(parent).rstrip('\\/')
 
 
+def _is_local_drive_mounted(target_path, drive_mask):
+    """通过内存级 GetLogicalDrives 位掩码判断盘符是否在线，避免 stat 已拔出 U 盘/脱机映射盘造成主线程卡顿。"""
+    if not drive_mask:
+        return True
+    drive, _ = os.path.splitdrive(target_path)
+    if len(drive) == 2 and drive[1] == ':' and drive[0].isalpha():
+        bit = 1 << (ord(drive[0].upper()) - ord('A'))
+        return bool(drive_mask & bit)
+    return True
+
+
 def scan_opened_recent_files(limit=5, recent_dir=None, resolver=None, max_probe=80):
     """扫描 Windows 系统级最近打开的真实文件（从 Recent 目录按时间倒序按需解析 .lnk，自动过滤文件夹与失效路径）。"""
     limit = max(1, int(limit))
@@ -201,6 +212,7 @@ def scan_opened_recent_files(limit=5, recent_dir=None, resolver=None, max_probe=
 
     results = []
     seen_paths = set()
+    drive_mask = kernel32.GetLogicalDrives()
 
     def _collect(resolve_fn):
         for opened_mtime, lnk_path in probe_entries:
@@ -210,8 +222,10 @@ def scan_opened_recent_files(limit=5, recent_dir=None, resolver=None, max_probe=
             target = os.path.expandvars(str(raw_target).strip())
             if not target:
                 continue
-            # 跳过网络 UNC 共享路径（断网时 stat/isfile 会严重阻塞界面线程）
+            # 跳过网络 UNC 共享路径与未挂载盘符（如已拔出的 U 盘/脱机映射盘），避免阻塞界面
             if target.startswith('\\\\') and not target.startswith('\\\\?\\'):
+                continue
+            if not _is_local_drive_mounted(target, drive_mask):
                 continue
             try:
                 st = os.stat(target)

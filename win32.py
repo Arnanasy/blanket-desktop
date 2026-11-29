@@ -162,6 +162,7 @@ S_FALSE = 1
 RPC_E_CHANGED_MODE = -2147417850     # 线程已在其他套间初始化，仍可使用
 CLSCTX_INPROC_SERVER = 0x1
 STGM_READ = 0x0
+SLGP_RAWPATH = 0x4
 VT_I4 = 3
 ROLE_SYSTEM_LIST = 0x21
 
@@ -382,6 +383,7 @@ _sig(kernel32.GetStdHandle, H, DWORD)
 _sig(kernel32.GetSystemTimes, BOOL, ctypes.POINTER(wintypes.FILETIME),
      ctypes.POINTER(wintypes.FILETIME), ctypes.POINTER(wintypes.FILETIME))
 _sig(kernel32.GlobalMemoryStatusEx, BOOL, ctypes.POINTER(Memory))
+_sig(kernel32.GetLogicalDrives, DWORD)
 
 # ---------------------------------------------------------------- gdi32
 _sig(gdi32.GetStockObject, wintypes.HGDIOBJ, INT)
@@ -641,7 +643,7 @@ class ShellLinkResolver:
         if self._load_fn(self._ppf, str(lnk_path), STGM_READ) < 0:
             return ''
         self._buf[0] = '\0'
-        hr = self._get_path_fn(self._psl, self._buf, len(self._buf), None, 0)
+        hr = self._get_path_fn(self._psl, self._buf, len(self._buf), None, SLGP_RAWPATH)
         if hr < 0:
             return ''
         return self._buf.value.strip()
