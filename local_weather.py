@@ -7,6 +7,8 @@ import time
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
+from i18n import get_lang, t
+
 CACHE_SECONDS = 900          # 天气缓存有效期（15 分钟）
 _TEMP_NUM_RE = re.compile(r'-?\d+(?:\.\d+)?')
 
@@ -65,25 +67,25 @@ def location():
             ['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', LOCATION_SCRIPT],
             capture_output=True, timeout=8, creationflags=subprocess.CREATE_NO_WINDOW,
         )
-        return (*coords(*json.loads(run.stdout)), '系统定位')
+        return (*coords(*json.loads(run.stdout)), t('loc_system'))
     except (ValueError, TypeError, OSError, subprocess.TimeoutExpired):
         result = read_json('https://ipwho.is/')
         if not result.get('success'):
             raise ValueError('Location unavailable')
-        return (*coords(result['latitude'], result['longitude']), result.get('city') or '网络定位')
+        return (*coords(result['latitude'], result['longitude']), result.get('city') or t('loc_network'))
 
 
 def conditions(code):
     table = [
-        ((0,), '晴'), ((1, 2), '少云'), ((3,), '阴'), ((45, 48), '雾'),
-        ((51, 53, 55), '毛毛雨'), ((56, 57, 66, 67), '冻雨'), ((61, 63, 65), '雨'),
-        ((71, 73, 75, 77), '雪'), ((80, 81, 82), '阵雨'), ((85, 86), '阵雪'),
-        ((95, 96, 99), '雷雨'),
+        ((0,), 'w_clear'), ((1, 2), 'w_partly_cloudy'), ((3,), 'w_overcast'), ((45, 48), 'w_fog'),
+        ((51, 53, 55), 'w_drizzle'), ((56, 57, 66, 67), 'w_freezing_rain'), ((61, 63, 65), 'w_rain'),
+        ((71, 73, 75, 77), 'w_snow'), ((80, 81, 82), 'w_showers'), ((85, 86), 'w_snow_showers'),
+        ((95, 96, 99), 'w_thunderstorm'),
     ]
-    for codes, label in table:
+    for codes, key in table:
         if code in codes:
-            return label
-    return '天气'
+            return t(key)
+    return t('w_unknown')
 
 
 def domestic_text(url):
@@ -131,11 +133,11 @@ def global_weather(previous):
             and 0 <= now - prev_updated < CACHE_SECONDS:
         a, b = previous['point']
         if math.hypot(lat - a, (lon - b) * math.cos(math.radians(lat))) < 0.07:
-            return previous if place == '系统定位' else dict(previous, place=place)
-    if place == '系统定位':
+            return previous if place in ('系统定位', 'System Location') else dict(previous, place=place)
+    if place in ('系统定位', 'System Location'):
         try:
             city = read_json('https://api.bigdatacloud.net/data/reverse-geocode-client?' + urlencode(
-                dict(latitude=lat, longitude=lon, localityLanguage='zh')))
+                dict(latitude=lat, longitude=lon, localityLanguage=('en' if get_lang() == 'en' else 'zh'))))
             place = city.get('city') or city.get('locality') or place
         except (OSError, ValueError):
             pass
@@ -149,13 +151,15 @@ def global_weather(previous):
     current, daily = data['current'], data['daily']
     line = (f"{conditions(current['weather_code'])}  {current['temperature_2m']:.0f}°  ·  "
             f"{daily['temperature_2m_min'][0]:.0f}°–{daily['temperature_2m_max'][0]:.0f}°")
-    return dict(line=line, place=place, point=[lat, lon], source='Open-Meteo', updated=now)
+    return dict(line=line, place=place, point=[lat, lon], source='Open-Meteo', lang=get_lang(), updated=now)
 
 
 def refresh(previous):
     previous = previous if isinstance(previous, dict) else {}
     updated = previous.get('updated', 0)
-    if previous.get('line') and _is_number(updated) and 0 <= time.time() - updated < CACHE_SECONDS:
+    cached_lang = previous.get('lang')
+    lang_ok = (not cached_lang) or (cached_lang == get_lang())
+    if lang_ok and previous.get('line') and _is_number(updated) and 0 <= time.time() - updated < CACHE_SECONDS:
         return previous
     # 优先尝试国内接口（单次直连，无需启动 PowerShell 定位），非国内 IP 或失败再回退全球源
     try:

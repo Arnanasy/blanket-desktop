@@ -43,9 +43,19 @@ def report(exc_type, exc, tb):
     if _notified:
         return
     _notified = True
+    try:
+        from i18n import get_lang, set_lang, t
+        try:
+            from preferences import load_config
+            set_lang(load_config().get('language', get_lang()))
+        except Exception:
+            pass
+        msg = t('runtime_err_msg')
+    except Exception:
+        msg = 'Blanket 遇到错误，详细信息已保存到程序文件夹内的“Blanket_error.log”。\n请把日志发来排查。'
     ctypes.WinDLL('user32').MessageBoxW(
         None,
-        'Blanket 遇到错误，详细信息已保存到程序文件夹内的“Blanket_error.log”。\n请把日志发来排查。',
+        msg,
         'Blanket',
         0x10,
     )

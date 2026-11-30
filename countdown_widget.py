@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import colorchooser, font as tkfont, ttk
 
 from display_geometry import bounds
+from i18n import get_lang, opt_label, opt_value, t
 from quick_hub import format_countdown
 from widget_layout import capture_anchor, clamp_to_work_area, resolve_anchor
 from win32 import (user32, toplevel_hwnd, add_exstyle, set_click_through, place_on_desktop,
@@ -46,16 +47,42 @@ DEFAULT_FINISH_QUOTES = (
     '小小里程碑达成，歇一会儿再出发',
 )
 
+DEFAULT_FINISH_QUOTES_EN = (
+    'Time is up! Stretch your shoulders and grab a sip of water.',
+    'Focus session done! Look 20 feet away for 20 seconds.',
+    'Ding! Take a breather — fresh ideas love a relaxed mind.',
+    'Nice work! Roll your neck and loosen up your shoulders.',
+    'Timer finished! Stand up and take a short walk to recharge.',
+    'Round complete! Hydrate and rest your eyes for a bit.',
+    'Great effort! Pause for a breath before your next sprint.',
+    'Bell rang — perfect moment to zone out for one minute.',
+    'Well done! Step back from the screen and look out the window.',
+    'Ding-dong! You nailed this block of focused time.',
+    'Time is up! Reach up high and take three slow breaths.',
+    'Mini milestone reached — rest a moment, then keep going!',
+)
+
+
+def default_finish_quotes():
+    return DEFAULT_FINISH_QUOTES_EN if get_lang() == 'en' else DEFAULT_FINISH_QUOTES
+
+
+def is_builtin_quotes(quotes):
+    return quotes == list(DEFAULT_FINISH_QUOTES) or quotes == list(DEFAULT_FINISH_QUOTES_EN)
+
+
 _HEX_COLOR_RE = re.compile(r'#[0-9a-fA-F]{6}')
 
 
 def sanitize_quotes(raw):
-    """清洗自定义结束语列表（单句上限 48 字、最多 50 句；为空时回退内置默认句子）。"""
+    """清洗自定义结束语列表（单句上限 80 字、最多 50 句；为空时回退内置默认句子）。"""
     if isinstance(raw, list):
-        cleaned = [str(s).strip()[:48] for s in raw if isinstance(s, str) and s.strip()]
+        cleaned = [str(s).strip()[:80] for s in raw if isinstance(s, str) and s.strip()]
         if cleaned:
+            if is_builtin_quotes(cleaned):
+                return list(default_finish_quotes())
             return cleaned[:50]
-    return list(DEFAULT_FINISH_QUOTES)
+    return list(default_finish_quotes())
 
 
 def pick_finish_quote(quotes, last_quote=''):
@@ -180,18 +207,27 @@ class CountdownWidget:
         if self.win.winfo_viewable():
             self.win.withdraw()
 
+    def display_label(self):
+        raw = (self.label or '').strip()
+        if not raw or raw in ('倒计时', 'Timer'):
+            return t('cd_default_label')
+        if raw in ('专注', 'Focus'):
+            return t('cd_focus_label')
+        return raw
+
     def current_text(self, now=None):
         now_t = time.monotonic() if now is None else now
         if self._preview_until > now_t and self._preview_msg:
             return f'🔔 {self._preview_msg}'
+        lbl = self.display_label()
         if self.paused_rem > 0:
-            return format_countdown(self.paused_rem, f'{self.label}(暂停)')
+            return format_countdown(self.paused_rem, f'{lbl}({t("cd_paused")})')
         if self.end_at > 0:
             rem = self.end_at - now_t
             if rem > 0:
-                return format_countdown(rem, self.label)
+                return format_countdown(rem, lbl)
         if self.done_until > now_t:
-            return f'🔔 {self._finish_msg or (self.label + "时间到！")}'
+            return f'🔔 {self._finish_msg or (lbl + t("cd_time_up"))}'
         return ''
 
     # ------------------------------------------------------------ 绘制与布局
@@ -322,7 +358,7 @@ class CountdownWidget:
     def _toggle_style(self):
         self.prefs['style'] = STYLES[1] if self.prefs['style'] == STYLES[0] else STYLES[0]
         if self.dialog and self.dialog.winfo_exists() and 'style' in self._dlg_vars:
-            self._dlg_vars['style'].set(self.prefs['style'])
+            self._dlg_vars['style'].set(opt_label(self.prefs['style']))
         self._last_text = ''
         self.on_save()
 
@@ -331,38 +367,41 @@ class CountdownWidget:
             self.dialog.lift()
             return
         w = self.dialog = tk.Toplevel(self.root)
-        w.title('番茄钟外观与提示语设置')
+        w.title(t('cd_dlg_title'))
         ui = max(1.0, getattr(self.widgets, 'ui_scale', 1.0))
-        w.geometry(f'{round(430 * ui)}x{round(480 * ui)}')
-        w.minsize(380, 420)
+        w.geometry(f'{round(450 * ui)}x{round(490 * ui)}')
+        w.minsize(400, 420)
 
         pane = ttk.Frame(w, padding=14)
         pane.pack(fill='both', expand=True)
-        ttk.Label(pane, text='番茄钟外观 · 修改实时生效', font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w', pady=(0, 8))
+        ttk.Label(pane, text=t('cd_dlg_hdr'), font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w', pady=(0, 8))
 
         vars_ = self._dlg_vars = {}
 
         def apply(*_args):
             self.prefs['size'] = int(vars_['size'].get())
             self.prefs['opacity'] = int(vars_['opacity'].get())
-            self.prefs['style'] = vars_['style'].get()
+            self.prefs['style'] = opt_value(vars_['style'].get(), STYLES)
             self.prefs = sanitize_countdown_cfg(self.prefs)
             self._last_text = ''
             self.widgets.queue_save()
 
+        lbl_w = 13 if get_lang() == 'en' else 10
+
         def row(lbl):
             f = ttk.Frame(pane)
             f.pack(fill='x', pady=3)
-            ttk.Label(f, text=lbl, width=10).pack(side='left')
+            ttk.Label(f, text=lbl, width=lbl_w).pack(side='left')
             return f
 
-        for k, lbl, lo, hi in (('size', '字号大小', 14, 56), ('opacity', '不透明度%', 35, 100)):
+        for k, lbl_key, lo, hi in (('size', 'cd_size', 14, 56), ('opacity', 'cd_opacity', 35, 100)):
             v = vars_[k] = tk.IntVar(value=self.prefs[k])
-            tk.Scale(row(lbl), from_=lo, to=hi, orient='horizontal', variable=v,
+            tk.Scale(row(t(lbl_key)), from_=lo, to=hi, orient='horizontal', variable=v,
                      command=apply, showvalue=True).pack(side='left', fill='x', expand=True)
 
-        st_v = vars_['style'] = tk.StringVar(value=self.prefs['style'])
-        cb = ttk.Combobox(row('背景样式'), textvariable=st_v, values=list(STYLES), state='readonly', width=18)
+        st_v = vars_['style'] = tk.StringVar(value=opt_label(self.prefs['style']))
+        cb = ttk.Combobox(row(t('cd_style')), textvariable=st_v,
+                          values=[opt_label(s) for s in STYLES], state='readonly', width=20)
         cb.pack(side='left')
         cb.bind('<<ComboboxSelected>>', apply)
 
@@ -372,15 +411,15 @@ class CountdownWidget:
                 self.prefs[key] = col
                 apply()
 
-        c_row = row('自定义颜色')
-        ttk.Button(c_row, text='文字色', command=lambda: pick_col('fg', '选择倒计时文字颜色')).pack(side='left', padx=2)
-        ttk.Button(c_row, text='卡片底色', command=lambda: pick_col('bg', '选择卡片背景颜色')).pack(side='left', padx=2)
-        ttk.Button(c_row, text='到点高亮色', command=lambda: pick_col('done_fg', '选择到点提醒文字颜色')).pack(side='left', padx=2)
+        c_row = row(t('cd_colors'))
+        ttk.Button(c_row, text=t('cd_fg'), command=lambda: pick_col('fg', t('cd_pick_fg'))).pack(side='left', padx=2)
+        ttk.Button(c_row, text=t('cd_bg'), command=lambda: pick_col('bg', t('cd_pick_bg'))).pack(side='left', padx=2)
+        ttk.Button(c_row, text=t('cd_done_fg'), command=lambda: pick_col('done_fg', t('cd_pick_done'))).pack(side='left', padx=2)
 
         ttk.Separator(pane, orient='horizontal').pack(fill='x', pady=8)
-        ttk.Label(pane, text='倒计时结束随机提示语（每行一句，留空则使用默认句子）：').pack(anchor='w', pady=(0, 4))
+        ttk.Label(pane, text=t('cd_quotes_lbl'), wraplength=round(410 * ui), justify='left').pack(anchor='w', pady=(0, 4))
 
-        txt = tk.Text(pane, height=8, font=('Microsoft YaHei UI', 9), wrap='word')
+        txt = tk.Text(pane, width=36, height=8, font=('Microsoft YaHei UI', 9), wrap='word')
         txt.pack(fill='both', expand=True)
         txt.insert('1.0', '\n'.join(self.quotes))
 
@@ -389,12 +428,14 @@ class CountdownWidget:
             self.quotes = sanitize_quotes(lines)
             self.on_save()
 
+        w._save_quotes_fn = save_quotes
+
         def reset_all():
             self.prefs = DEFAULTS.copy()
-            self.quotes = list(DEFAULT_FINISH_QUOTES)
+            self.quotes = list(default_finish_quotes())
             vars_['size'].set(self.prefs['size'])
             vars_['opacity'].set(self.prefs['opacity'])
-            vars_['style'].set(self.prefs['style'])
+            vars_['style'].set(opt_label(self.prefs['style']))
             txt.delete('1.0', 'end')
             txt.insert('1.0', '\n'.join(self.quotes))
             self._last_text = ''
@@ -414,9 +455,9 @@ class CountdownWidget:
 
         btns = ttk.Frame(pane)
         btns.pack(fill='x', pady=(8, 0))
-        ttk.Button(btns, text='恢复默认', command=reset_all).pack(side='left')
-        ttk.Button(btns, text='随机试看一句', command=test_quote).pack(side='left', padx=6)
-        ttk.Button(btns, text='保存并关闭', command=on_close).pack(side='right')
+        ttk.Button(btns, text=t('btn_reset_default'), command=reset_all).pack(side='left')
+        ttk.Button(btns, text=t('cd_btn_preview'), command=test_quote).pack(side='left', padx=6)
+        ttk.Button(btns, text=t('cd_btn_save_close'), command=on_close).pack(side='right')
 
     def _on_right_click(self, e):
         if self._guarded:
@@ -430,13 +471,13 @@ class CountdownWidget:
         self.menu_open = True
         try:
             if self.active:
-                lbl = '继续倒计时' if self.paused_rem > 0 else '暂停倒计时'
+                lbl = t('cd_menu_resume') if self.paused_rem > 0 else t('cd_menu_pause')
                 user32.AppendMenuW(menu, MF_STRING, ID_PAUSE, lbl)
-            user32.AppendMenuW(menu, MF_STRING, ID_SETTINGS, '外观与提示语设置…')
+            user32.AppendMenuW(menu, MF_STRING, ID_SETTINGS, t('cd_menu_settings'))
             next_style = STYLES[1] if self.prefs['style'] == STYLES[0] else STYLES[0]
-            user32.AppendMenuW(menu, MF_STRING, ID_STYLE, f'快速切换为{next_style}')
+            user32.AppendMenuW(menu, MF_STRING, ID_STYLE, t('cd_menu_switch', style=opt_label(next_style)))
             user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-            user32.AppendMenuW(menu, MF_STRING, ID_CANCEL, '关闭倒计时')
+            user32.AppendMenuW(menu, MF_STRING, ID_CANCEL, t('cd_menu_cancel'))
             user32.SetForegroundWindow(owner)
             cmd = user32.TrackPopupMenu(
                 menu, TPM_RIGHTBUTTON | TPM_NONOTIFY | TPM_RETURNCMD,

@@ -3,6 +3,8 @@ from datetime import date, datetime
 import math
 import re
 
+from i18n import get_lang
+
 DEFAULT_DATE_FORMAT = 'MM月dd日  EEEE'
 DATE_FORMAT_PRESETS = (
     'MM月dd日  EEEE',
@@ -11,7 +13,24 @@ DATE_FORMAT_PRESETS = (
     'MM-dd  ddd',
     'yyyy.MM.dd',
 )
+_DATE_FORMAT_EN = {
+    'MM月dd日  EEEE': 'MM-dd  dddd',
+    'yyyy年MM月dd日  EEEE': 'yyyy-MM-dd  dddd',
+    'yyyy/MM/dd  EEE': 'yyyy/MM/dd  ddd',
+}
+_DATE_FORMAT_FROM_EN = {v: k for k, v in _DATE_FORMAT_EN.items()}
 DATE_ADDON_OPTIONS = ('无', '农历', '节气', '星座', '农历·节气')
+
+
+def date_format_label(fmt, lang=None):
+    code = lang if lang is not None else get_lang()
+    if code == 'en':
+        return _DATE_FORMAT_EN.get(fmt, fmt)
+    return fmt
+
+
+def date_format_value(disp):
+    return _DATE_FORMAT_FROM_EN.get(disp, disp)
 
 _CN_WEEKDAYS = ('一', '二', '三', '四', '五', '六', '日')
 _EN_WEEKDAYS_SHORT = ('Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun')
@@ -52,6 +71,12 @@ _SOLAR_TERMS = (
     '小暑', '大暑', '立秋', '处暑', '白露', '秋分',
     '寒露', '霜降', '立冬', '小雪', '大雪', '冬至',
 )
+_SOLAR_TERMS_EN = (
+    'Minor Cold', 'Major Cold', 'Start of Spring', 'Rain Water', 'Awakening of Insects', 'Vernal Equinox',
+    'Pure Brightness', 'Grain Rain', 'Start of Summer', 'Grain Buds', 'Grain in Ear', 'Summer Solstice',
+    'Minor Heat', 'Major Heat', 'Start of Autumn', 'End of Heat', 'White Dew', 'Autumn Equinox',
+    'Cold Dew', 'Frost Descent', 'Start of Winter', 'Minor Snow', 'Major Snow', 'Winter Solstice',
+)
 _TERM_C_21C = (
     5.4055, 20.12, 3.87, 18.73, 5.63, 20.646,
     4.81, 20.1, 5.52, 21.04, 5.678, 21.37,
@@ -59,15 +84,15 @@ _TERM_C_21C = (
     8.318, 23.438, 7.438, 22.36, 7.18, 21.94,
 )
 
-# 12 星座：(起始月, 起始日, 名称, 符号)
+# 12 星座：(起始月, 起始日, 中文名, 英文名, 符号)
 _ZODIAC = (
-    (1, 20, '水瓶座', '♒'), (2, 19, '双鱼座', '♓'), (3, 21, '白羊座', '♈'),
-    (4, 20, '金牛座', '♉'), (5, 21, '双子座', '♊'), (6, 22, '巨蟹座', '♋'),
-    (7, 23, '狮子座', '♌'), (8, 23, '处女座', '♍'), (9, 23, '天秤座', '♎'),
-    (10, 24, '天蝎座', '♏'), (11, 23, '射手座', '♐'), (12, 22, '摩羯座', '♑'),
+    (1, 20, '水瓶座', 'Aquarius', '♒'), (2, 19, '双鱼座', 'Pisces', '♓'), (3, 21, '白羊座', 'Aries', '♈'),
+    (4, 20, '金牛座', 'Taurus', '♉'), (5, 21, '双子座', 'Gemini', '♊'), (6, 22, '巨蟹座', 'Cancer', '♋'),
+    (7, 23, '狮子座', 'Leo', '♌'), (8, 23, '处女座', 'Virgo', '♍'), (9, 23, '天秤座', 'Libra', '♎'),
+    (10, 24, '天蝎座', 'Scorpio', '♏'), (11, 23, '射手座', 'Sagittarius', '♐'), (12, 22, '摩羯座', 'Capricorn', '♑'),
 )
 
-_TOKEN_RE = re.compile(r'yyyy|yy|MM|M|dd|d|EEEE|EEE|dddd|ddd')
+_TOKEN_RE = re.compile(r'yyyy|yy|MM|M|dddd|ddd|dd|d|EEEE|EEE')
 
 
 def _lunar_year_days(year):
@@ -118,6 +143,8 @@ def lunar_date_text(day):
             is_leap = False
         month += 1
     d = offset + 1
+    if get_lang() == 'en':
+        return f'Lunar {"Leap " if is_leap else ""}{month}/{d}'
     if d == 10:
         day_str = '初十'
     elif d == 20:
@@ -142,15 +169,17 @@ def solar_term_text(day):
     """返回当日或当前所处节气（当日显示“今日·小雪”，否则显示当前节气名）。"""
     if not (2000 <= day.year <= 2099):
         return ''
+    en = (get_lang() == 'en')
+    names = _SOLAR_TERMS_EN if en else _SOLAR_TERMS
     terms = []
-    for idx, name in enumerate(_SOLAR_TERMS):
+    for idx, name in enumerate(names):
         month = idx // 2 + 1
         d = max(1, min(28 if month == 2 else 31, _term_day(day.year, idx)))
         terms.append((date(day.year, month, d), name))
-    current = '冬至'
+    current = names[-1]
     for tdate, name in terms:
         if day == tdate:
-            return f'今日·{name}'
+            return f'Today · {name}' if en else f'今日·{name}'
         if day > tdate:
             current = name
     return current
@@ -159,10 +188,11 @@ def solar_term_text(day):
 def zodiac_text(day):
     """返回公历日期对应的星座名称与符号。"""
     md = (day.month, day.day)
-    name, sym = '摩羯座', '♑'
-    for m, d, zname, zsym in _ZODIAC:
+    en = (get_lang() == 'en')
+    name, sym = ('Capricorn' if en else '摩羯座'), '♑'
+    for m, d, zname, zname_en, zsym in _ZODIAC:
         if md >= (m, d):
-            name, sym = zname, zsym
+            name, sym = (zname_en if en else zname), zsym
     return f'{name} {sym}'
 
 
@@ -194,6 +224,9 @@ def format_date_text(now=None, *, fmt=DEFAULT_DATE_FORMAT, addon='无'):
     """格式化日期文本，支持自定义占位符模板与日期小彩蛋。"""
     dt = now if isinstance(now, datetime) else datetime.now()
     template = fmt if isinstance(fmt, str) and fmt.strip() else DEFAULT_DATE_FORMAT
+    en = (get_lang() == 'en')
+    if en:
+        template = _DATE_FORMAT_EN.get(template, template)
     wday = dt.weekday()
     mapping = {
         'yyyy': f'{dt.year:04d}',
@@ -202,8 +235,8 @@ def format_date_text(now=None, *, fmt=DEFAULT_DATE_FORMAT, addon='无'):
         'M': str(dt.month),
         'dd': f'{dt.day:02d}',
         'd': str(dt.day),
-        'EEEE': f'星期{_CN_WEEKDAYS[wday]}',
-        'EEE': f'周{_CN_WEEKDAYS[wday]}',
+        'EEEE': _EN_WEEKDAYS_FULL[wday] if en else f'星期{_CN_WEEKDAYS[wday]}',
+        'EEE': _EN_WEEKDAYS_SHORT[wday] if en else f'周{_CN_WEEKDAYS[wday]}',
         'dddd': _EN_WEEKDAYS_FULL[wday],
         'ddd': _EN_WEEKDAYS_SHORT[wday],
     }

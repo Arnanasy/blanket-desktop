@@ -59,11 +59,12 @@ def _user_folder(reg_name, fallback_sub):
 
 def default_watch_dirs():
     """返回 [(来源标签, Path), ...]，默认扫描下载与桌面文件夹。"""
+    from i18n import t
     pairs = []
     seen = set()
     for label, reg_name, sub in (
-        ('下载', _DOWNLOADS_GUID, 'Downloads'),
-        ('桌面', 'Desktop', 'Desktop'),
+        (t('dir_downloads'), _DOWNLOADS_GUID, 'Downloads'),
+        (t('dir_desktop'), 'Desktop', 'Desktop'),
     ):
         p = _user_folder(reg_name, sub)
         if p is not None:

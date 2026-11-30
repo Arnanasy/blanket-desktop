@@ -17,6 +17,13 @@ HOTKEY_LABELS = {
     'awake': '切换屏幕常亮',
 }
 
+
+def hotkey_label(action):
+    from i18n import t
+    key = f'hk_action_{action}'
+    val = t(key)
+    return val if val != key else HOTKEY_LABELS.get(action, action)
+
 HOTKEY_IDS = {
     'icons': 1,
     'theme': 2,

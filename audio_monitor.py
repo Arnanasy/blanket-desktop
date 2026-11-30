@@ -97,11 +97,12 @@ def merge_media_and_audio_state(smtc_state, audio_active, audio_assist=True, pre
             return dict(smtc_state, playing=True)
         return smtc_state
     if audio_active:
+        from i18n import t
         return {
             'active': True,
             'playing': True,
-            'title': '系统音频播放中',
-            'artist': '音频监听',
+            'title': t('audio_playing'),
+            'artist': t('audio_artist'),
             'thumb': None,
             'key': ('__audio__', ''),
             'pos_base': 0.0,
@@ -110,11 +111,12 @@ def merge_media_and_audio_state(smtc_state, audio_active, audio_assist=True, pre
             'audio_fallback': True,
         }
     if prev_fallback:
+        from i18n import t
         return {
             'active': True,
             'playing': False,
-            'title': '系统音频已暂停',
-            'artist': '音频监听',
+            'title': t('audio_paused'),
+            'artist': t('audio_artist'),
             'thumb': None,
             'key': ('__audio__', ''),
             'pos_base': 0.0,

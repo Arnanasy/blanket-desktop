@@ -179,12 +179,14 @@ DEFAULT_CONFIG = {
     'zone': 'top',
     'delay': '10',
     'focus_guard': True,
+    'language': 'zh',
 }
 
 
 def load_config():
     """读取配置，缺失或损坏时返回默认值。"""
     from hotkeys import sanitize_hotkeys
+    from i18n import normalize_lang
     from theme_schedule import sanitize_idle_dim, sanitize_theme_schedule
 
     def read_dict(path):
@@ -216,6 +218,7 @@ def load_config():
         merged['screen_off_mode'] = 'blackout'
     if not isinstance(merged.get('screen_off_wake_move'), bool):
         merged['screen_off_wake_move'] = False
+    merged['language'] = normalize_lang(merged.get('language'))
     return merged
 
 

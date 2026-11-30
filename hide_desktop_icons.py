@@ -20,6 +20,7 @@ import ctypes
 from threading import Thread
 import time
 import tkinter as tk
+from tkinter import ttk
 from pathlib import Path
 
 from automation_dialog import open_automation_dialog
@@ -27,7 +28,8 @@ import desktop_recovery
 from desktop_widgets import Widgets
 from desktop_windows import (DesktopClick, get_cursor, icons_visible, set_icons_visible,
                              in_hotzone, input_idle_seconds, invalidate_cache)
-from hotkeys import HOTKEY_ACTIONS, HOTKEY_IDS, HOTKEY_LABELS, parse_hotkey, sanitize_hotkeys
+from hotkeys import HOTKEY_ACTIONS, HOTKEY_IDS, hotkey_label, parse_hotkey, sanitize_hotkeys
+from i18n import LANGUAGE_OPTIONS, lang_from_label, lang_label, set_lang, t
 from preferences import load_config, save_config, autostart_enabled, set_autostart, repair_autostart
 from quick_hub import turn_off_monitors
 from screen_blackout import ScreenBlackout
@@ -89,6 +91,7 @@ class App:
     def __init__(self, root, show_event=None):
         self.root = root
         self.cfg = load_config()
+        set_lang(self.cfg.get('language', 'zh'))
         self.theme_schedule = self.cfg.setdefault('theme_schedule', sanitize_theme_schedule(None))
         self.idle_dim = self.cfg.setdefault('idle_dim', sanitize_idle_dim(None))
         self.hotkeys = self.cfg.setdefault('hotkeys', sanitize_hotkeys(None))
@@ -142,7 +145,7 @@ class App:
         self.neutral_buttons.add(self.theme_button)
 
         # 主切换按钮
-        self.btn = tk.Button(root, text='立即隐藏', font=f_btn,
+        self.btn = tk.Button(root, text=t('btn_hide_now'), font=f_btn,
                              bg=BLUE, fg=WHITE, activebackground=BLUE_D,
                              activeforeground=WHITE, relief='flat',
                              borderwidth=0, cursor='hand2',
@@ -155,7 +158,7 @@ class App:
         self.dot_canvas = tk.Canvas(state_frame, width=12, height=12, bg=BG, highlightthickness=0)
         self.dot_canvas.pack(side='left', padx=(0, 6))
         self.dot = self.dot_canvas.create_oval(1, 1, 11, 11, fill=GREEN, outline=GREEN)
-        self.state_label = tk.Label(state_frame, text='桌面图标显示中', font=f_state, bg=BG, fg=TEXT)
+        self.state_label = tk.Label(state_frame, text=t('state_icons_shown'), font=f_state, bg=BG, fg=TEXT)
         self.state_label.pack(side='left')
 
         # 精简设置区
@@ -163,39 +166,51 @@ class App:
         opt.pack(fill='x', padx=22, pady=(6, 2))
 
         def check(text, variable, command, **pack):
-            tk.Checkbutton(opt, text=text, variable=variable, font=f_normal, bg=BG, fg=TEXT,
-                           activebackground=BG, selectcolor=WHITE, anchor='w',
-                           command=command).pack(anchor='w', **pack)
+            cb = tk.Checkbutton(opt, text=text, variable=variable, font=f_normal, bg=BG, fg=TEXT,
+                                activebackground=BG, selectcolor=WHITE, anchor='w',
+                                command=command)
+            cb.pack(anchor='w', **pack)
+            return cb
 
         self.focus_guard_var = tk.BooleanVar(value=bool(self.cfg.get('focus_guard', True)))
-        check('游戏 / 窗口防误触', self.focus_guard_var, self._persist)
+        self.chk_focus_guard = check(t('opt_focus_guard'), self.focus_guard_var, self._persist)
 
         repair_autostart()     # 程序文件夹移动过或存在旧注册表名时，自动迁移修正
         self.startup_var = tk.BooleanVar(value=autostart_enabled())
-        check('开机自启', self.startup_var, self._toggle_autostart, pady=(4, 0))
+        self.chk_startup = check(t('opt_startup'), self.startup_var, self._toggle_autostart, pady=(4, 0))
 
         self.auto_var = tk.BooleanVar(value=bool(self.cfg['auto']))
-        check('鼠标移到边缘自动隐藏', self.auto_var, self._on_auto_changed, pady=(4, 0))
+        self.chk_auto = check(t('opt_auto_hide'), self.auto_var, self._on_auto_changed, pady=(4, 0))
 
         # 仅在勾选「自动隐藏」时展开的紧凑两行细项（未勾选时自动收起，保持主窗口极致清爽）
         self.auto_detail_frame = tk.Frame(opt, bg=BG)
         self.zone_var = tk.StringVar(value=self.cfg['zone'])
         zone_row = tk.Frame(self.auto_detail_frame, bg=BG)
         zone_row.pack(fill='x', pady=(4, 2))
-        tk.Label(zone_row, text='热区：', font=f_small, bg=BG, fg=SUBTEXT).pack(side='left')
-        for text, val in [('顶部', 'top'), ('任意边', 'any'), ('左上角', 'corner')]:
-            tk.Radiobutton(zone_row, text=text, variable=self.zone_var, value=val,
-                           font=f_small, bg=BG, fg=TEXT, activebackground=BG,
-                           selectcolor=WHITE, command=self._persist).pack(side='left', padx=(0, 4))
+        self.zone_label = tk.Label(zone_row, text=t('opt_zone_prefix'), font=f_small, bg=BG, fg=SUBTEXT)
+        self.zone_label.pack(side='left')
+        self.subtext_labels.add(self.zone_label)
+        self.zone_radios = []
+        for text_key, val in [('zone_top', 'top'), ('zone_any', 'any'), ('zone_corner', 'corner')]:
+            rb = tk.Radiobutton(zone_row, text=t(text_key), variable=self.zone_var, value=val,
+                                font=f_small, bg=BG, fg=TEXT, activebackground=BG,
+                                selectcolor=WHITE, command=self._persist)
+            rb.pack(side='left', padx=(0, 4))
+            self.zone_radios.append((rb, text_key))
 
         self.delay_var = tk.StringVar(value=str(self.cfg['delay']))
         delay_row = tk.Frame(self.auto_detail_frame, bg=BG)
         delay_row.pack(fill='x', pady=(0, 2))
-        tk.Label(delay_row, text='延时：', font=f_small, bg=BG, fg=SUBTEXT).pack(side='left')
-        for text, val in [('5秒', '5'), ('10秒', '10'), ('20秒', '20')]:
-            tk.Radiobutton(delay_row, text=text, variable=self.delay_var, value=val,
-                           font=f_small, bg=BG, fg=TEXT, activebackground=BG,
-                           selectcolor=WHITE, command=self._persist).pack(side='left', padx=(0, 6))
+        self.delay_label = tk.Label(delay_row, text=t('opt_delay_prefix'), font=f_small, bg=BG, fg=SUBTEXT)
+        self.delay_label.pack(side='left')
+        self.subtext_labels.add(self.delay_label)
+        self.delay_radios = []
+        for text_key, val in [('delay_5', '5'), ('delay_10', '10'), ('delay_20', '20')]:
+            rb = tk.Radiobutton(delay_row, text=t(text_key), variable=self.delay_var, value=val,
+                                font=f_small, bg=BG, fg=TEXT, activebackground=BG,
+                                selectcolor=WHITE, command=self._persist)
+            rb.pack(side='left', padx=(0, 6))
+            self.delay_radios.append((rb, text_key))
 
         if self.auto_var.get():
             self.auto_detail_frame.pack(fill='x', padx=(16, 0), pady=(2, 2))
@@ -203,14 +218,31 @@ class App:
         theme_auto_row = tk.Frame(opt, bg=BG)
         theme_auto_row.pack(fill='x', pady=(4, 0))
         self.auto_theme_var = tk.BooleanVar(value=bool(self.theme_schedule.get('enabled', False)))
-        tk.Checkbutton(theme_auto_row, text='定时切换深浅色', variable=self.auto_theme_var,
-                       font=f_normal, bg=BG, fg=TEXT, activebackground=BG, selectcolor=WHITE,
-                       anchor='w', command=self._on_auto_theme_toggled).pack(side='left')
-        auto_cfg_btn = tk.Button(theme_auto_row, text='自动与热键…', command=self.open_automation,
-                                 font=f_small, bg='#E2E8F0', fg=TEXT, activebackground='#CBD5E1',
-                                 relief='flat', borderwidth=0, cursor='hand2', padx=8, pady=2)
-        auto_cfg_btn.pack(side='right')
-        self.neutral_buttons.add(auto_cfg_btn)
+        self.chk_auto_theme = tk.Checkbutton(
+            theme_auto_row, text=t('opt_auto_theme'), variable=self.auto_theme_var,
+            font=f_normal, bg=BG, fg=TEXT, activebackground=BG, selectcolor=WHITE,
+            anchor='w', command=self._on_auto_theme_toggled,
+        )
+        self.chk_auto_theme.pack(side='left')
+        self.auto_cfg_btn = tk.Button(theme_auto_row, text=t('btn_automation'), command=self.open_automation,
+                                      font=f_small, bg='#E2E8F0', fg=TEXT, activebackground='#CBD5E1',
+                                      relief='flat', borderwidth=0, cursor='hand2', padx=8, pady=2)
+        self.auto_cfg_btn.pack(side='right', padx=(6, 0))
+        self.neutral_buttons.add(self.auto_cfg_btn)
+
+        # 语言切换下拉框（简体中文 / English）
+        lang_row = tk.Frame(opt, bg=BG)
+        lang_row.pack(fill='x', pady=(6, 0))
+        self.lang_label = tk.Label(lang_row, text=t('opt_lang_prefix'), font=f_normal, bg=BG, fg=TEXT)
+        self.lang_label.pack(side='left')
+        self.lang_var = tk.StringVar(value=lang_label(self.cfg.get('language', 'zh')))
+        self.lang_combo = ttk.Combobox(
+            lang_row, textvariable=self.lang_var,
+            values=[lbl for _, lbl in LANGUAGE_OPTIONS],
+            state='readonly', width=13,
+        )
+        self.lang_combo.pack(side='left', padx=(4, 0))
+        self.lang_combo.bind('<<ComboboxSelected>>', self._on_language_changed)
 
         # 底部一行三按钮
         actions = tk.Frame(root, bg=BG)
@@ -227,9 +259,9 @@ class App:
             button.grid(row=0, column=column, sticky='ew', padx=3)
             return button
 
-        action('组件设置', lambda: self.widgets.settings(), 0)
-        action('藏到托盘', self.hide_window, 1)
-        action('退出', self.quit_app, 2, danger=True)
+        self.btn_widgets = action(t('btn_widgets'), lambda: self.widgets.settings(), 0)
+        self.btn_hide = action(t('btn_hide_to_tray'), self.hide_window, 1)
+        self.btn_quit = action(t('btn_quit'), self.quit_app, 2, danger=True)
 
         self.hint_label = tk.Label(root, text='', font=f_small, bg=BG, fg=SUBTEXT)
         self.hint_label.pack(pady=(4, 12))
@@ -293,7 +325,7 @@ class App:
     def _click_unavailable(self):
         from tkinter import messagebox
         self.root.after_idle(lambda: messagebox.showinfo(
-            '桌面点击', 'Windows 暂时无法识别桌面空白。可用托盘图标或 Ctrl + Alt + H 切换。', parent=self.root))
+            t('msg_desktop_click_title'), t('msg_desktop_click_body'), parent=self.root))
 
     def discard_mouse(self):
         """菜单或对话框关闭后短暂忽略点击，避免松手瞬间误触发桌面切换。"""
@@ -348,18 +380,108 @@ class App:
         conflicts = getattr(self.tray, 'hotkey_conflicts', {})
         if not conflicts:
             return
-        desc = '、'.join(f'{HOTKEY_LABELS.get(k, k)}({v})' for k, v in conflicts.items())
+        desc = t('list_sep').join(f'{hotkey_label(k)}({v})' for k, v in conflicts.items())
         self.warn_user(
             'hotkey_conflict',
-            'Blanket · 快捷键被占用',
-            f'{desc} 已被其他软件占用，可在「自动与热键」设置中更换。',
+            t('notify_hk_conflict_title'),
+            t('notify_hk_conflict_body', desc=desc),
             cooldown=120.0,
         )
 
     def _refresh_hotkey_hint(self):
-        hk_i = self.hotkeys.get('icons') or '未设'
-        hk_t = self.hotkeys.get('theme') or '未设'
-        self.hint_label.config(text=f'{hk_i} 切图标 · {hk_t} 切主题')
+        hk_i = self.hotkeys.get('icons') or t('hk_unset')
+        hk_t = self.hotkeys.get('theme') or t('hk_unset')
+        self.hint_label.config(text=t('hint_hotkey_line', icons=hk_i, theme=hk_t))
+
+    def _on_language_changed(self, _event=None):
+        new_lang = lang_from_label(self.lang_var.get())
+        old_lang = self.cfg.get('language', 'zh')
+        set_lang(new_lang)
+        self.cfg['language'] = new_lang
+        self._persist()
+        if new_lang != old_lang:
+            self.apply_language()
+
+    def apply_language(self):
+        """语言切换后实时刷新主界面、托盘提示及各桌面挂件文案。"""
+        self.chk_focus_guard.config(text=t('opt_focus_guard'))
+        self.chk_startup.config(text=t('opt_startup'))
+        self.chk_auto.config(text=t('opt_auto_hide'))
+        self.zone_label.config(text=t('opt_zone_prefix'))
+        for rb, key in self.zone_radios:
+            rb.config(text=t(key))
+        self.delay_label.config(text=t('opt_delay_prefix'))
+        for rb, key in self.delay_radios:
+            rb.config(text=t(key))
+        self.chk_auto_theme.config(text=t('opt_auto_theme'))
+        self.auto_cfg_btn.config(text=t('btn_automation'))
+        self.lang_label.config(text=t('opt_lang_prefix'))
+        self.lang_var.set(lang_label(self.cfg.get('language', 'zh')))
+        self.btn_widgets.config(text=t('btn_widgets'))
+        self.btn_hide.config(text=t('btn_hide_to_tray'))
+        self.btn_quit.config(text=t('btn_quit'))
+        if self.pause_button is not None:
+            self.pause_button.config(text=t('btn_resume_auto') if self._paused else t('btn_pause_auto'))
+
+        self._ui_state = 'unset'
+        self.refresh_ui()
+        self._refresh_hotkey_hint()
+        self.tray.update_tip()
+
+        self.root.update_idletasks()
+        w = max(self.root.winfo_reqwidth(), round(300 * self.root.winfo_fpixels('1i') / 96))
+        h = min(self.root.winfo_reqheight() + 8, self.root.winfo_screenheight() - 40)
+        self.root.geometry(f'{w}x{h}')
+
+        if getattr(self, 'widgets', None):
+            from countdown_widget import default_finish_quotes, is_builtin_quotes
+            self.widgets.last_clock = ''
+            self.widgets.redraw()
+            self.widgets.bar.render()
+            self.widgets.bar._refresh_if_visible()
+            mon = self.widgets.monitor
+            if mon.sampler._ping_text in ('超时', 'Timeout'):
+                mon.sampler._ping_text = t('mon_timeout')
+            if mon.visible:
+                mon.sample(time.monotonic())
+            mon.render()
+            cd = self.widgets.countdown
+            if cd.dialog and cd.dialog.winfo_exists() and callable(getattr(cd.dialog, '_save_quotes_fn', None)):
+                cd.dialog._save_quotes_fn()
+            if is_builtin_quotes(cd.quotes):
+                cd.quotes = list(default_finish_quotes())
+            cd._last_text = ''
+            self.widgets.media._render()
+            self.widgets.media.lyrics.refresh_now()
+
+            # 若次级设置窗口当前正打开，自动重开以立即应用新语言
+            if self.automation_dialog and self.automation_dialog.winfo_exists():
+                self.automation_dialog.destroy()
+                self.open_automation()
+            if self.widgets.settings_window and self.widgets.settings_window.winfo_exists():
+                self.widgets.settings_window.destroy()
+                self.widgets.settings()
+            if self.widgets.bar.style_dialog and self.widgets.bar.style_dialog.winfo_exists():
+                self.widgets.bar.style_dialog.destroy()
+                self.widgets.bar.open_style_settings()
+            if self.widgets.media.dialog and self.widgets.media.dialog.winfo_exists():
+                self.widgets.media.dialog.destroy()
+                self.widgets.media.open_settings()
+            if mon.dialog and mon.dialog.winfo_exists():
+                if 'ping_host' in mon.controls:
+                    mon.cfg['ping_host'] = mon.controls['ping_host'].get().strip() or mon.defaults['ping_host']
+                committed = self.widgets.cfg.get('monitor')
+                if isinstance(committed, dict):
+                    committed.update(mon.cfg)
+                mon.flush_save()
+                mon.dialog.destroy()
+                mon.dialog = None
+                mon.controls = {}
+                mon.settings()
+            if cd.dialog and cd.dialog.winfo_exists():
+                cd.dialog.destroy()
+                cd.dialog = None
+                cd.open_settings()
 
     def open_automation(self):
         open_automation_dialog(self)
@@ -564,11 +686,11 @@ class App:
 
     # ------------------------------------------------------------ 操作
     def _report_icon_failure(self):
-        self.state_label.config(text='未找到传统桌面图标列表（可能被桌面软件接管）')
+        self.state_label.config(text=t('state_icons_missing'))
         self.warn_user(
             'desktop_icons',
-            'Blanket · 无法控制桌面图标',
-            '未找到 Windows 传统桌面图标视图（可能安装了 Fences 等桌面整理软件，或资源管理器正在重启）。',
+            t('notify_icons_fail_title'),
+            t('notify_icons_fail_body'),
         )
 
     def set_icons_state(self, show):
@@ -605,7 +727,7 @@ class App:
     def pause_auto(self):
         self._paused = not self._paused
         if self.pause_button is not None:
-            self.pause_button.config(text='恢复自动隐藏' if self._paused else '暂停自动隐藏')
+            self.pause_button.config(text=t('btn_resume_auto') if self._paused else t('btn_pause_auto'))
         self._last_activity = time.monotonic()
 
     def _update_theme_label(self, dark):
@@ -628,10 +750,10 @@ class App:
         except OSError as error:
             if self.root.winfo_viewable():
                 from tkinter import messagebox
-                messagebox.showerror('主题切换失败', str(error), parent=self.root)
+                messagebox.showerror(t('err_theme_title'), str(error), parent=self.root)
             else:
-                self.warn_user('theme_err', 'Blanket · 主题切换失败',
-                               'Windows 拒绝修改浅色/深色设置，请检查系统策略限制。')
+                self.warn_user('theme_err', t('notify_theme_err_title'),
+                               t('notify_theme_err_body'))
             return
         if manual and self.theme_schedule.get('enabled'):
             weather_cache = getattr(self, 'widgets', None) and self.widgets.weather
@@ -898,15 +1020,15 @@ class App:
             return
         self._ui_state = vis
         if vis is None:
-            self.state_label.config(text='无法获取桌面状态')
+            self.state_label.config(text=t('state_icons_unknown'))
             return
         if vis:
-            self.btn.config(text='立即隐藏', bg=BLUE, activebackground=BLUE_D)
-            self.state_label.config(text='桌面图标显示中')
+            self.btn.config(text=t('btn_hide_now'), bg=BLUE, activebackground=BLUE_D)
+            self.state_label.config(text=t('state_icons_shown'))
             self.dot_canvas.itemconfig(self.dot, fill=GREEN, outline=GREEN)
         else:
-            self.btn.config(text='立即显示', bg=GREEN, activebackground=GREEN_D)
-            self.state_label.config(text='桌面图标已隐藏 · 只剩壁纸')
+            self.btn.config(text=t('btn_show_now'), bg=GREEN, activebackground=GREEN_D)
+            self.state_label.config(text=t('state_icons_hidden'))
             self.dot_canvas.itemconfig(self.dot, fill=GRAY, outline=GRAY)
 
 
@@ -924,7 +1046,8 @@ def _signal_running_instance(mutex, event_names=(EVENT_NAME, LEGACY_EVENT_NAME))
     if mutex:
         kernel32.CloseHandle(mutex)
     if not existing_event:
-        raise RuntimeError('Blanket 已经运行，但未能唤出设置。请从托盘退出旧版本后重试。')
+        set_lang(load_config().get('language', 'zh'))
+        raise RuntimeError(t('err_signal_running'))
     kernel32.SetEvent(existing_event)
     kernel32.CloseHandle(existing_event)
 
@@ -1051,19 +1174,8 @@ def _run_stateless_cli(cmd_id):
 def main():
     mode, payload = parse_cli_args(sys.argv[1:])
     if mode == 'help':
-        print(
-            'Blanket 命令行参数：\n'
-            '  --minimized / -m   静默启动到系统托盘\n'
-            '  --settings         唤起主设置窗口\n'
-            '  --toggle-icons     切换桌面图标显隐\n'
-            '  --show-icons       显示桌面图标\n'
-            '  --hide-icons       隐藏桌面图标\n'
-            '  --toggle-theme     切换 Windows 深浅主题\n'
-            '  --screen-off       一键息屏\n'
-            '  --awake-toggle     切换屏幕常亮（需主程序已运行）\n'
-            '  --awake-on / -off  开启 / 关闭屏幕常亮（需主程序已运行）\n'
-            '  --restore-icons    恢复桌面图标显示'
-        )
+        set_lang(load_config().get('language', 'zh'))
+        print(t('cli_help'))
         return
     if mode == 'restore-icons':
         desktop_recovery.recover_icons()
@@ -1108,12 +1220,13 @@ def main():
 
     if remote_cmd is not None and remote_cmd != CLI_CMD_SETTINGS:
         kernel32.CloseHandle(mutex)
+        set_lang(load_config().get('language', 'zh'))
         try:
             ok = _run_stateless_cli(remote_cmd)
             if not ok and remote_cmd in (CLI_CMD_AWAKE_TOGGLE, CLI_CMD_AWAKE_ON, CLI_CMD_AWAKE_OFF):
-                print('Blanket 尚未在后台运行，请先启动 Blanket 后再使用屏幕常亮遥控。')
+                print(t('cli_need_running'))
         except OSError as err:
-            print(f'执行失败: {err}')
+            print(t('cli_exec_failed', err=err))
         return
 
     # 主实例：创建自动复位的唤起事件（manualReset=False）

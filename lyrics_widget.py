@@ -174,7 +174,7 @@ def fetch_synced_lyrics(title, artist, duration=0.0):
     """优先从国内免费源查询同步 LRC，未命中再回退到 lrclib.net；失败返回空列表。"""
     clean_title = (title or '').strip()
     clean_artist = (artist or '').strip()
-    if not clean_title or clean_title in ('系统音频播放中', '系统音频已暂停'):
+    if not clean_title or clean_title in ('系统音频播放中', '系统音频已暂停', 'System Audio Playing', 'System Audio Paused'):
         return []
     parsed = _fetch_netease_lyrics(clean_title, clean_artist, duration)
     if parsed:

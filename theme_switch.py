@@ -46,5 +46,6 @@ def _notify():
 def toggle():
     """一键切换深色/浅色，返回切换后是否为深色（以实际状态为准）。"""
     if not set_theme(not is_dark()):
-        raise OSError('Windows 拒绝写入主题设置。')
+        from i18n import t
+        raise OSError(t('err_theme_write'))
     return is_dark()

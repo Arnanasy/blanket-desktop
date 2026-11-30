@@ -12,11 +12,12 @@ import tkinter as tk
 from tkinter import colorchooser, ttk
 
 from clock_extras import (DATE_ADDON_OPTIONS, DATE_FORMAT_PRESETS, DEFAULT_DATE_FORMAT,
-                          format_clock_text, format_date_text)
+                          date_format_label, date_format_value, format_clock_text, format_date_text)
 from clock_face import ClockFace
 from countdown_widget import CountdownWidget
 from desktop_windows import find_desktop_windows, input_idle_seconds
 from display_geometry import bounds, list_monitors
+from i18n import get_lang, opt_label, opt_value, t
 from launcher_bar import LauncherBar
 from local_weather import refresh as refresh_weather, CACHE_SECONDS
 from media_widget import MediaWidget
@@ -121,7 +122,7 @@ class Widgets:
         valid = isinstance(cached, dict) and isinstance(cached.get('line'), str) \
             and _is_number(cached.get('updated'))
         self.weather = cached if valid else {}
-        self.weather_status = '等待更新'
+        self.weather_status = 'weather_waiting'
         self.weather_job = None
         self.weather_due = 0
         self.weather_tip = None
@@ -288,8 +289,8 @@ class Widgets:
         if self.settings_window and self.settings_window.winfo_exists() and key in self.control_vars:
             self.control_vars[key].set(value)
         self.redraw()
-        label = {'opacity': f'透明度 {value}%', 'size': f'字号 {value}',
-                 'seconds': '显示秒' if value else '隐藏秒'}[key]
+        label = {'opacity': t('adj_opacity', val=value), 'size': t('adj_size', val=value),
+                 'seconds': t('adj_sec_on') if value else t('adj_sec_off')}[key]
         self.clock_label.create_text(4, 2, anchor='nw', text=label, fill='orange', tags='hint')
         if self.hint_timer:
             self.root.after_cancel(self.hint_timer)
@@ -305,13 +306,13 @@ class Widgets:
         weather = ''
         if self.weather_on.get():
             weather = self.weather.get('line') or \
-                ('天气暂不可用' if self.weather_status == '更新失败' else '正在获取当地天气…')
+                (t('weather_unavail') if self.weather_status == 'weather_failed' else t('weather_fetching'))
             city = self.weather.get('place')
-            if city and city not in ('系统定位', '网络定位'):
+            if city and city not in ('系统定位', '网络定位', 'System Location', 'IP Location'):
                 weather = f'{city} · {weather}'
-            if self.weather and (self.weather_status == '更新失败'
+            if self.weather and (self.weather_status == 'weather_failed'
                                  or not (0 <= time.time() - self.weather['updated'] <= 1800)):
-                weather += '（上次）'
+                weather += t('weather_cached_suffix')
         palette = self.palettes.get(self.palette) if self.adaptive.get() else None
         is_preview = canvas is not None and canvas is self.preview
         if style_override is not None:
@@ -450,25 +451,33 @@ class Widgets:
         self.hide_weather_tip()
         if self.guard_active or not self.weather_on.get():
             return
-        details = self.weather_status
+        details = t(self.weather_status)
         if self.weather:
             try:
                 stamp = time.strftime('%m-%d %H:%M', time.localtime(self.weather['updated']))
             except (OSError, OverflowError, ValueError, TypeError):
-                stamp = '未知时间'
-            details = f"{self.weather.get('place', '')} · {stamp} 更新 · {details}"
+                stamp = t('weather_unknown_time')
+            place_val = self.weather.get('place', '')
+            if place_val in ('系统定位', 'System Location'):
+                place_val = t('loc_system')
+            elif place_val in ('网络定位', 'IP Location'):
+                place_val = t('loc_network')
+            place_part = f'{place_val} · ' if place_val else ''
+            details = t('weather_tip_fmt', place_part=place_part, stamp=stamp, details=details)
         self.weather_tip = tk.Toplevel(self.clock)
         self.weather_tip.withdraw()
         self.weather_tip.overrideredirect(True)
         self.weather_tip.attributes('-topmost', True)
         source = self.weather.get('source')
+        if source == '中国天气网':
+            source = t('weather_source_cn')
         tip_text = f'{details} · {source}' if source else details
         tk.Label(self.weather_tip, text=tip_text, padx=5, pady=2).pack()
         self.weather_tip.update_idletasks()
         tw, th = self.weather_tip.winfo_reqwidth(), self.weather_tip.winfo_reqheight()
-        l, t, r, b = bounds(event.x_root, event.y_root, work=True)
+        l, top_y, r, b = bounds(event.x_root, event.y_root, work=True)
         tx = max(l, min(event.x_root + 15, r - tw - 4))
-        ty = max(t, min(event.y_root + 20, b - th - 4))
+        ty = max(top_y, min(event.y_root + 20, b - th - 4))
         self.weather_tip.geometry(f'+{tx}+{ty}')
         self.weather_tip.deiconify()
         self.weather_tip.after(2200, self.hide_weather_tip)
@@ -479,20 +488,20 @@ class Widgets:
                 result = self.weather_job.result()
                 if self.weather_on.get():
                     self.weather = result
-                    self.weather_status = '当地天气'
+                    self.weather_status = 'weather_local'
                     self.save()
                 # 与天气缓存有效期对齐：缓存过期时再去刷新，避免空跑
                 updated = result.get('updated', 0)
                 age = time.time() - updated if _is_number(updated) else CACHE_SECONDS
                 delay = max(60, min(CACHE_SECONDS, CACHE_SECONDS - age))
             except Exception:
-                self.weather_status = '更新失败'
+                self.weather_status = 'weather_failed'
                 delay = 120
             self.weather_job = None
             self.weather_due = now + delay
             self.last_clock = ''
         if self.weather_on.get() and self.weather_job is None and now >= self.weather_due:
-            self.weather_status = '正在更新'
+            self.weather_status = 'weather_updating'
             future = Future()
             self.weather_job = future
             previous = self.weather.copy()
@@ -518,38 +527,51 @@ class Widgets:
             return
         w = tk.Toplevel(self.root)
         self.settings_window = w
-        w.title('时钟与桌面外观')
-        w.geometry(f'{round(610 * self.ui_scale)}x{min(round(700 * self.ui_scale), w.winfo_screenheight() - 60)}')
-        w.minsize(520, 550)
+        w.title(t('w_dlg_title'))
+        en = (get_lang() == 'en')
+        base_w = 670 if en else 610
+        w.geometry(f'{round(base_w * self.ui_scale)}x{min(round(740 * self.ui_scale), w.winfo_screenheight() - 40)}')
+        w.minsize(580 if en else 520, 560)
         toolbar = ttk.Frame(w)
         toolbar.pack(fill='x', padx=16, pady=(8, 0))
-        ttk.Button(toolbar, text='音乐胶囊设置…', command=self.media.open_settings).pack(side='left')
-        ttk.Button(toolbar, text='番茄钟设置…', command=self.countdown.open_settings).pack(side='left', padx=(8, 0))
-        ttk.Button(toolbar, text='系统监控设置…', command=self.monitor.settings).pack(side='left', padx=(8, 0))
-        ttk.Button(toolbar, text='退出 Blanket', command=self.app.quit_app).pack(side='right')
+        ttk.Button(toolbar, text=t('w_btn_media'), command=self.media.open_settings).pack(side='left')
+        ttk.Button(toolbar, text=t('w_btn_countdown'), command=self.countdown.open_settings).pack(side='left', padx=(8, 0))
+        ttk.Button(toolbar, text=t('w_btn_monitor'), command=self.monitor.settings).pack(side='left', padx=(8, 0))
+        ttk.Button(toolbar, text=t('w_btn_quit'), command=self.app.quit_app).pack(side='right')
         pane = ttk.Frame(w, padding=16)
         pane.pack(fill='both', expand=True)
-        ttk.Label(pane, text='时钟外观 · 修改立即生效', font=('Microsoft YaHei UI', 14)).pack(anchor='w')
+        ttk.Label(pane, text=t('w_hdr'), font=('Microsoft YaHei UI', 14)).pack(anchor='w')
         box = ttk.Frame(pane)
-        box.pack(fill='x', pady=12)
+        box.pack(fill='x', pady=8)
         variables = self.control_vars = {}
+        option_canonicals = {
+            'shape': ('透明', '矩形卡片', '圆角卡片', '圆形'),
+            'layout': ('上下排列', '左右排列'),
+            'date_addon': tuple(DATE_ADDON_OPTIONS),
+        }
 
         def apply(*_args):
             for key, var in variables.items():
-                self.style[key] = var.get()
+                val = var.get()
+                if key == 'date_format':
+                    self.style[key] = date_format_value(val)
+                else:
+                    self.style[key] = opt_value(val, option_canonicals[key]) if key in option_canonicals else val
             self.redraw()
             self.queue_save()
+
+        lbl_w = 14 if en else 12
 
         def row(label):
             f = ttk.Frame(box)
             f.pack(fill='x', pady=3)
-            ttk.Label(f, text=label, width=12).pack(side='left')
+            ttk.Label(f, text=label, width=lbl_w).pack(side='left')
             return f
 
-        for key, label, lo, hi in [('size', '时间字号', 16, 160), ('date_size', '日期字号', 10, 60),
-                                   ('padding', '留白大小', 5, 60), ('opacity', '不透明度', 30, 100)]:
+        for key, label_key, lo, hi in [('size', 'w_time_size', 16, 160), ('date_size', 'w_date_size', 10, 60),
+                                       ('padding', 'w_padding', 5, 60), ('opacity', 'w_opacity', 30, 100)]:
             var = variables[key] = tk.IntVar(value=self.style[key])
-            tk.Scale(row(label), from_=lo, to=hi, orient='horizontal', variable=var, command=apply,
+            tk.Scale(row(t(label_key)), from_=lo, to=hi, orient='horizontal', variable=var, command=apply,
                      showvalue=True, length=340).pack(side='left', fill='x', expand=True)
 
         if self._font_choices is None:
@@ -559,7 +581,12 @@ class Widgets:
 
         def bind_preview_combo(cb, key):
             def on_prev(val):
-                self._preview_overrides[key] = val
+                if key == 'date_format':
+                    self._preview_overrides[key] = date_format_value(val)
+                elif key in option_canonicals:
+                    self._preview_overrides[key] = opt_value(val, option_canonicals[key])
+                else:
+                    self._preview_overrides[key] = val
                 if self.preview and self.preview.winfo_exists():
                     self.draw_clock(self.preview)
 
@@ -572,19 +599,29 @@ class Widgets:
                 self._preview_overrides.pop(key, None)
                 apply()
 
-            attach_hover_preview(w, cb, lambda: self.style.get(key), on_prev, on_rest, on_comm)
+            def get_cur():
+                cur = self.style.get(key)
+                if key == 'date_format':
+                    return date_format_label(cur)
+                return opt_label(cur) if key in option_canonicals else cur
 
-        for key, label, values in [('font', '字体', self._font_choices),
-                                   ('shape', '形状', ['透明', '矩形卡片', '圆角卡片', '圆形']),
-                                   ('layout', '排列', ['上下排列', '左右排列']),
-                                   ('date_addon', '日期彩蛋', list(DATE_ADDON_OPTIONS))]:
-            var = variables[key] = tk.StringVar(value=self.style[key])
-            cb = ttk.Combobox(row(label), textvariable=var, values=values, state='readonly', width=30)
+            attach_hover_preview(w, cb, get_cur, on_prev, on_rest, on_comm)
+
+        for key, label_key, values in [('font', 'w_font', self._font_choices),
+                                       ('shape', 'w_shape', list(option_canonicals['shape'])),
+                                       ('layout', 'w_layout', list(option_canonicals['layout'])),
+                                       ('date_addon', 'w_date_addon', list(DATE_ADDON_OPTIONS))]:
+            is_opt = key in option_canonicals
+            disp_vals = [opt_label(v) for v in values] if is_opt else values
+            init_val = opt_label(self.style[key]) if is_opt else self.style[key]
+            var = variables[key] = tk.StringVar(value=init_val)
+            cb = ttk.Combobox(row(t(label_key)), textvariable=var, values=disp_vals, state='readonly', width=30)
             cb.pack(side='left')
             bind_preview_combo(cb, key)
 
-        fmt_var = variables['date_format'] = tk.StringVar(value=self.style['date_format'])
-        fmt_cb = ttk.Combobox(row('日期格式'), textvariable=fmt_var, values=list(DATE_FORMAT_PRESETS), width=30)
+        fmt_presets = [date_format_label(p) for p in DATE_FORMAT_PRESETS]
+        fmt_var = variables['date_format'] = tk.StringVar(value=date_format_label(self.style['date_format']))
+        fmt_cb = ttk.Combobox(row(t('w_date_fmt')), textvariable=fmt_var, values=fmt_presets, width=30)
         fmt_cb.pack(side='left')
         bind_preview_combo(fmt_cb, 'date_format')
         fmt_cb.bind('<Return>', apply)
@@ -592,42 +629,47 @@ class Widgets:
         w.bind('<Destroy>', lambda _e: self._preview_overrides.clear(), add='+')
 
         def choose(key):
-            color = colorchooser.askcolor(self.style[key], parent=w, title='选择颜色')[1]
+            color = colorchooser.askcolor(self.style[key], parent=w, title=t('w_choose_color'))[1]
             if color:
                 self.style[key] = color
                 if key == 'color':
                     variables['follow'].set(False)
                 apply()
 
-        colors = row('颜色')
-        ttk.Button(colors, text='文字颜色', command=lambda: choose('color')).pack(side='left', padx=3)
-        ttk.Button(colors, text='背景颜色', command=lambda: choose('background')).pack(side='left', padx=3)
+        colors = row(t('w_colors'))
+        ttk.Button(colors, text=t('w_text_color'), command=lambda: choose('color')).pack(side='left', padx=3)
+        ttk.Button(colors, text=t('w_bg_color'), command=lambda: choose('background')).pack(side='left', padx=3)
         checks = ttk.Frame(box)
         checks.pack(fill='x', pady=7)
-        for key, title in [('bold', '加粗'), ('date', '显示日期'), ('seconds', '显示秒'),
-                           ('hour12', '12小时制'), ('follow', '跟随系统颜色')]:
+        for key, title_key in [('bold', 'w_bold'), ('date', 'w_show_date'), ('seconds', 'w_show_sec'),
+                               ('hour12', 'w_hour12'), ('follow', 'w_follow_sys')]:
             var = variables[key] = tk.BooleanVar(value=self.style[key])
-            ttk.Checkbutton(checks, text=title, variable=var, command=apply).pack(side='left')
+            ttk.Checkbutton(checks, text=t(title_key), variable=var, command=apply).pack(side='left', padx=(0, 6))
 
         def toggle_adaptive():
             self.sample_wallpaper()
             self.save()
 
-        ttk.Checkbutton(box, text='透明时钟按壁纸亮度配色', variable=self.adaptive,
+        ttk.Checkbutton(box, text=t('w_adaptive'), variable=self.adaptive,
                         command=toggle_adaptive).pack(anchor='w')
         switches = ttk.Frame(pane)
-        switches.pack(fill='x')
-        for text, var, command in [('当地天气', self.weather_on, self.toggle_weather),
-                                   ('图标隐藏时显示时钟', self.clock_on, self.save),
-                                   ('桌面音乐胶囊', self.media.enabled, self.save),
-                                   ('启用右侧启动栏', self.bar.enabled, self.save),
-                                   ('主题按钮始终置顶', self.theme_button.always, self.save)]:
-            ttk.Checkbutton(switches, text=text, variable=var, command=command).pack(side='left')
+        switches.pack(fill='x', pady=(4, 0))
+        switch_items = [
+            ('w_sw_weather', self.weather_on, self.toggle_weather),
+            ('w_sw_clock', self.clock_on, self.save),
+            ('w_sw_media', self.media.enabled, self.save),
+            ('w_sw_bar', self.bar.enabled, self.save),
+            ('w_sw_theme_btn', self.theme_button.always, self.save),
+        ]
+        for idx, (text_key, var, command) in enumerate(switch_items):
+            ttk.Checkbutton(switches, text=t(text_key), variable=var, command=command).grid(
+                row=idx // 3, column=idx % 3, sticky='w', padx=(0, 12), pady=1,
+            )
 
         mon_state = {'items': list_monitors(work=True)}
         mon_row = ttk.Frame(pane)
         mon_row.pack(fill='x', pady=(8, 0))
-        ttk.Label(mon_row, text='多屏归位：').pack(side='left')
+        ttk.Label(mon_row, text=t('w_mon_row')).pack(side='left')
         mon_labels = [m['label'] for m in mon_state['items']]
         mon_var = tk.StringVar(value=mon_labels[0])
 
@@ -641,7 +683,7 @@ class Widgets:
 
         mon_cb = ttk.Combobox(
             mon_row, textvariable=mon_var, values=mon_labels,
-            state='readonly', width=28, postcommand=refresh_monitor_choices,
+            state='readonly', width=32 if en else 28, postcommand=refresh_monitor_choices,
         )
         mon_cb.pack(side='left', padx=(4, 8))
 
@@ -653,13 +695,17 @@ class Widgets:
                 idx = 0
             self.move_widgets_to_monitor(monitors[idx]['rect'])
 
-        ttk.Button(mon_row, text='把全部挂件移到此屏', command=move_to_selected).pack(side='left')
+        ttk.Button(mon_row, text=t('w_mon_move'), command=move_to_selected).pack(side='left')
 
-        ttk.Label(pane, text='图标隐藏时才显示时钟 · 可直接拖动 · 双击时钟或点 ☀/☾ 按钮一键切换深浅主题（右键设置）'
-                  ).pack(anchor='w', pady=(8, 4))
+        ttk.Label(
+            pane,
+            text=t('w_footer_hint'),
+            wraplength=round((base_w - 44) * self.ui_scale),
+            justify='left',
+        ).pack(anchor='w', pady=(6, 4))
         frame = ttk.Frame(pane)
         frame.pack(fill='both', expand=True)
-        viewport = self.preview_viewport = tk.Canvas(frame, bg='#334155', highlightthickness=0, height=round(150 * self.ui_scale))
+        viewport = self.preview_viewport = tk.Canvas(frame, bg='#334155', highlightthickness=0, height=round(115 * self.ui_scale))
         viewport.pack(fill='both', expand=True)
         self.preview = tk.Canvas(viewport, bg='#334155', highlightthickness=0)
         preview_item = viewport.create_window(0, 0, window=self.preview, anchor='center')
@@ -674,7 +720,7 @@ class Widgets:
 
         viewport.bind('<Configure>', center_preview)
         w.after(20, center_preview)
-        ttk.Button(pane, text='完成（已自动保存）', command=w.destroy).pack(pady=(10, 0))
+        ttk.Button(pane, text=t('btn_done_autosave'), command=w.destroy).pack(pady=(10, 0))
 
     # ------------------------------------------------------------ 时钟位置
     def _saved_position(self):
@@ -887,7 +933,8 @@ class Widgets:
         cd_done, cd_text, cd_msg = self.countdown.tick(now, blocked, on_desktop=on_desktop, force_restack=restack, guard=guard)
         if cd_done:
             try:
-                self.app.tray.notify(f'Blanket · {self.countdown.label or "倒计时"}结束', cd_msg or '时间已到！')
+                lbl = self.countdown.display_label()
+                self.app.tray.notify(t('cd_notify_title', label=lbl), cd_msg or t('cd_notify_body'))
             except Exception:
                 pass
             self.bar.refresh_countdown_ui()

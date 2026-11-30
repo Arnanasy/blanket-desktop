@@ -4,6 +4,7 @@ from pathlib import Path
 import queue
 
 from hotkeys import DEFAULT_HOTKEYS, HOTKEY_ACTIONS, HOTKEY_IDS, parse_hotkey, sanitize_hotkeys
+from i18n import t
 from win32 import (user32, gdi32, shell32, NOTIFYICONDATAW, ICONINFO, WNDPROC, SetWindowLongPtr,
                    GWLP_WNDPROC, WM_NULL, WM_QUERYENDSESSION, WM_ENDSESSION, WM_APP, WM_LBUTTONUP,
                    WM_RBUTTONUP, WM_DISPLAYCHANGE, WM_POWERBROADCAST, WM_WTSSESSION_CHANGE,
@@ -167,8 +168,17 @@ class TrayIcon:
         nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP
         nid.uCallbackMessage = WM_TRAY
         nid.hIcon = self._icon
-        nid.szTip = 'Blanket（左键切换，右键菜单）'
+        nid.szTip = t('tray_tip')
         shell32.Shell_NotifyIconW(NIM_ADD, ctypes.byref(nid))
+
+    def update_tip(self):
+        """语言切换后即时刷新系统托盘悬停提示。"""
+        if self._proc_ref is None:
+            return
+        nid = self._base_data()
+        nid.uFlags = NIF_TIP
+        nid.szTip = t('tray_tip')
+        shell32.Shell_NotifyIconW(NIM_MODIFY, ctypes.byref(nid))
 
     def notify(self, title, message):
         """发送非抢焦点的系统托盘轻提示通知（如倒计时结束提醒）。"""
@@ -186,24 +196,24 @@ class TrayIcon:
             return
         pt = cursor_pos()
         menu = user32.CreatePopupMenu()
-        user32.AppendMenuW(menu, MF_STRING, IDM_OPEN, '打开设置')
+        user32.AppendMenuW(menu, MF_STRING, IDM_OPEN, t('tray_open_settings'))
         if self.on_toggle_focus_guard:
             checked = bool(self.get_focus_guard()) if self.get_focus_guard else True
             flags = MF_STRING | (MF_CHECKED if checked else 0)
-            user32.AppendMenuW(menu, flags, IDM_GUARD, '游戏 / 窗口防误触')
+            user32.AppendMenuW(menu, flags, IDM_GUARD, t('tray_focus_guard'))
         if self.on_toggle_monitor_pin:
             pinned = bool(self.get_monitor_pinned()) if self.get_monitor_pinned else False
             flags = MF_STRING | (MF_CHECKED if pinned else 0)
-            user32.AppendMenuW(menu, flags, IDM_MONITOR_PIN, '📌 置顶系统监控（游戏可用）')
+            user32.AppendMenuW(menu, flags, IDM_MONITOR_PIN, t('tray_pin_monitor'))
         if self.on_theme:
             try:
                 from theme_switch import is_dark
-                label = '☀ 切换为浅色主题' if is_dark() else '☾ 切换为深色主题'
+                label = t('tray_to_light') if is_dark() else t('tray_to_dark')
             except ImportError:
-                label = '切换深浅主题'
+                label = t('tray_toggle_theme')
             user32.AppendMenuW(menu, MF_STRING, IDM_THEME, label)
         user32.AppendMenuW(menu, MF_SEPARATOR, 0, None)
-        user32.AppendMenuW(menu, MF_STRING, IDM_QUIT, '退出程序')
+        user32.AppendMenuW(menu, MF_STRING, IDM_QUIT, t('tray_quit'))
         user32.SetForegroundWindow(self.hwnd)   # 托盘菜单必需，否则点别处菜单不消失
         cmd = 0
         try:

@@ -173,7 +173,8 @@ class ScreenBlackout:
             self._hint_timer = None
         if self._hint_label is None or not self._hint_label.winfo_exists():
             return
-        msg = '已息屏 · 点击鼠标、按任意键或大幅晃动鼠标唤醒' if self.wake_on_move else '已息屏 · 点击鼠标或按任意键唤醒'
+        from i18n import t
+        msg = t('blackout_hint_move') if self.wake_on_move else t('blackout_hint_static')
         self._hint_label.config(text=msg)
         self._hint_label.place(relx=0.5, rely=0.92, anchor='center')
         self._hint_timer = self.root.after(1800, self._hide_hint)

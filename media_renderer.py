@@ -248,8 +248,9 @@ def render_media_card(widget, fit_text_width_fn):
     pin_cx = w - right_pad - max(6, round(cover * 0.08))
     pin_cy = cy + max(9, round(cover * 0.12))
     title_avail = content_w - (max(20, round(cover * 0.28)) if widget._progress > 0.8 else 0)
-    title = fit_text_width_fn(widget._state['title'] or '未命名曲目', widget._title_font.measure, title_avail)
-    artist = fit_text_width_fn(widget._state['artist'] or '正在播放', widget._artist_font.measure, content_w)
+    from i18n import t
+    title = fit_text_width_fn(widget._state['title'] or t('media_untitled'), widget._title_font.measure, title_avail)
+    artist = fit_text_width_fn(widget._state['artist'] or t('media_playing'), widget._artist_font.measure, content_w)
 
     if title:
         _draw_text(c, style, rx, cy + round(cover * 0.02), title, widget._title_font, fg)

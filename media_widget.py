@@ -542,22 +542,24 @@ class MediaWidget:
             return
         direction = 1 if event.delta > 0 else -1
         if event.state & 4:  # Ctrl + 滚轮调缩放
+            from i18n import t
             val = max(80, min(220, self.prefs['scale'] + direction * 10))
             self.prefs['scale'] = val
             if self.dialog and self.dialog.winfo_exists() and 'scale' in self._dlg_vars:
                 self._dlg_vars['scale'].set(val)
             self._render()
             self.relayout(on_desktop=True)
-            self._show_hint(f'大小 {val}%')
+            self._show_hint(t('media_hint_scale', val=val))
             self.widgets.queue_save()
             return 'break'
         if event.state & 1:  # Shift + 滚轮调不透明度（防止裸滚轮误触）
+            from i18n import t
             val = max(35, min(100, self.prefs['opacity'] + direction * 5))
             self.prefs['opacity'] = val
             if self.dialog and self.dialog.winfo_exists() and 'opacity' in self._dlg_vars:
                 self._dlg_vars['opacity'].set(val)
             self._render()
-            self._show_hint(f'不透明度 {val}%')
+            self._show_hint(t('media_hint_opacity', val=val))
             self.widgets.queue_save()
             return 'break'
 

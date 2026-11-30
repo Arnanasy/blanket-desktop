@@ -2,8 +2,9 @@
 import tkinter as tk
 from tkinter import ttk
 
-from hotkeys import (DEFAULT_HOTKEYS, HOTKEY_ACTIONS, HOTKEY_IDS, HOTKEY_LABELS,
+from hotkeys import (DEFAULT_HOTKEYS, HOTKEY_ACTIONS, HOTKEY_IDS, hotkey_label,
                      format_hotkey_from_vk, sanitize_hotkeys)
+from i18n import get_lang, t
 from theme_schedule import normalize_hhmm, resolve_schedule_state
 from win32 import VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT, key_down
 
@@ -18,16 +19,20 @@ def open_automation_dialog(app):
 
     w = tk.Toplevel(app.root)
     app.automation_dialog = w
-    w.title('自动护眼与全局快捷键')
+    w.title(t('auto_title'))
     w.resizable(False, False)
     w.transient(app.root)
 
     pane = ttk.Frame(w, padding=16)
     pane.pack(fill='both', expand=True)
 
+    en = (get_lang() == 'en')
+    lbl_w = 15 if en else 10
+    hk_lbl_w = 22 if en else 14
+
     # ------------------------------------------------------------ 1. 自动日夜切换
     sched = app.theme_schedule
-    ttk.Label(pane, text='自动切换 Windows 深色 / 浅色', font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w')
+    ttk.Label(pane, text=t('auto_theme_hdr'), font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w')
 
     sched_enabled = tk.BooleanVar(value=bool(sched.get('enabled', False)))
     sched_mode = tk.StringVar(value=sched.get('mode', 'fixed'))
@@ -35,30 +40,30 @@ def open_automation_dialog(app):
     dark_var = tk.StringVar(value=sched.get('dark_time', '19:00'))
     sched_status_var = tk.StringVar(value='')
 
-    ttk.Checkbutton(pane, text='启用定时自动切换深浅色（跨过切换点生效，不覆盖中途手动切换）',
+    ttk.Checkbutton(pane, text=t('auto_theme_chk'),
                     variable=sched_enabled, command=lambda: commit_schedule(apply_now=True)).pack(anchor='w', pady=(6, 4))
 
     mode_row = ttk.Frame(pane)
     mode_row.pack(fill='x', pady=2)
-    ttk.Label(mode_row, text='切换方式：', width=10).pack(side='left')
-    ttk.Radiobutton(mode_row, text='固定时间段', variable=sched_mode, value='fixed',
+    ttk.Label(mode_row, text=t('auto_mode_lbl'), width=lbl_w).pack(side='left')
+    ttk.Radiobutton(mode_row, text=t('auto_mode_fixed'), variable=sched_mode, value='fixed',
                     command=lambda: commit_schedule(apply_now=True)).pack(side='left', padx=(0, 12))
-    ttk.Radiobutton(mode_row, text='跟随当地日出日落', variable=sched_mode, value='solar',
+    ttk.Radiobutton(mode_row, text=t('auto_mode_solar'), variable=sched_mode, value='solar',
                     command=lambda: commit_schedule(apply_now=True, probe_loc=True)).pack(side='left')
 
     time_row = ttk.Frame(pane)
     time_row.pack(fill='x', pady=4)
-    ttk.Label(time_row, text='浅色 / 备用：', width=10).pack(side='left')
+    ttk.Label(time_row, text=t('auto_light_lbl'), width=lbl_w).pack(side='left')
     light_entry = ttk.Entry(time_row, textvariable=light_var, width=8)
     light_entry.pack(side='left')
-    ttk.Label(time_row, text='  深色 / 备用：').pack(side='left')
+    ttk.Label(time_row, text=t('auto_dark_lbl')).pack(side='left')
     dark_entry = ttk.Entry(time_row, textvariable=dark_var, width=8)
     dark_entry.pack(side='left')
 
     loc_row = ttk.Frame(pane)
     loc_row.pack(fill='x', pady=(2, 8))
     ttk.Label(loc_row, textvariable=sched_status_var).pack(side='left', fill='x', expand=True)
-    loc_btn = ttk.Button(loc_row, text='刷新定位', command=lambda: app.refresh_solar_location(on_done=refresh_status))
+    loc_btn = ttk.Button(loc_row, text=t('auto_refresh_loc'), command=lambda: app.refresh_solar_location(on_done=refresh_status))
     loc_btn.pack(side='right')
 
     def refresh_status():
@@ -71,12 +76,12 @@ def open_automation_dialog(app):
             loc_btn.state(['!disabled'])
             if st['using_solar']:
                 prefix = f'{place} · ' if place else ''
-                sched_status_var.set(f"{prefix}今日日出 {st['light_hhmm']} · 日落 {st['dark_hhmm']}")
+                sched_status_var.set(t('auto_status_solar', prefix=prefix, light=st['light_hhmm'], dark=st['dark_hhmm']))
             else:
-                sched_status_var.set(f"暂未获取到城市坐标，先按备用时间 {st['light_hhmm']} / {st['dark_hhmm']} 切换")
+                sched_status_var.set(t('auto_status_solar_fb', light=st['light_hhmm'], dark=st['dark_hhmm']))
         else:
             loc_btn.state(['disabled'])
-            sched_status_var.set(f"当前按固定时间：浅色 {st['light_hhmm']} · 深色 {st['dark_hhmm']}")
+            sched_status_var.set(t('auto_status_fixed', light=st['light_hhmm'], dark=st['dark_hhmm']))
 
     def commit_schedule(_evt=None, apply_now=False, probe_loc=False):
         cur_sched = getattr(app, 'theme_schedule', {})
@@ -103,7 +108,7 @@ def open_automation_dialog(app):
 
     # ------------------------------------------------------------ 2. 电脑闲置自动压暗
     dim = app.idle_dim
-    ttk.Label(pane, text='电脑闲置自动压暗（桌面时钟与系统监控）', font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w')
+    ttk.Label(pane, text=t('auto_dim_hdr'), font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w')
     dim_enabled = tk.BooleanVar(value=bool(dim.get('enabled', False)))
     dim_mins = tk.IntVar(value=int(dim.get('minutes', 5)))
     dim_op = tk.IntVar(value=int(dim.get('opacity', 35)))
@@ -119,15 +124,15 @@ def open_automation_dialog(app):
             op = 35
         app.update_idle_dim(enabled=dim_enabled.get(), minutes=mins, opacity=op)
 
-    ttk.Checkbutton(pane, text='无键鼠操作超过设定时间后自动压暗（动鼠标立即恢复）',
+    ttk.Checkbutton(pane, text=t('auto_dim_chk'),
                     variable=dim_enabled, command=commit_dim).pack(anchor='w', pady=(6, 4))
 
     dim_row = ttk.Frame(pane)
     dim_row.pack(fill='x', pady=(0, 6))
-    ttk.Label(dim_row, text='闲置分钟：').pack(side='left')
+    ttk.Label(dim_row, text=t('auto_dim_mins')).pack(side='left')
     mins_sb = ttk.Spinbox(dim_row, from_=1, to=60, textvariable=dim_mins, width=5, command=commit_dim)
     mins_sb.pack(side='left', padx=(0, 14))
-    ttk.Label(dim_row, text='压暗透明度(%)：').pack(side='left')
+    ttk.Label(dim_row, text=t('auto_dim_opacity')).pack(side='left')
     op_sb = ttk.Spinbox(dim_row, from_=15, to=80, increment=5, textvariable=dim_op, width=5, command=commit_dim)
     op_sb.pack(side='left')
     for sb in (mins_sb, op_sb):
@@ -137,7 +142,7 @@ def open_automation_dialog(app):
     wake_move_var = tk.BooleanVar(value=bool(getattr(app, 'cfg', {}).get('screen_off_wake_move', False)))
     ttk.Checkbutton(
         pane,
-        text='一键息屏后允许大幅晃动鼠标唤醒（默认仅点击鼠标或按键盘唤醒，最防误触）',
+        text=t('auto_wake_move'),
         variable=wake_move_var,
         command=lambda: app.update_idle_dim(wake_on_move=wake_move_var.get()),
     ).pack(anchor='w', pady=(0, 8))
@@ -145,7 +150,7 @@ def open_automation_dialog(app):
     ttk.Separator(pane, orient='horizontal').pack(fill='x', pady=6)
 
     # ------------------------------------------------------------ 3. 全局快捷键
-    ttk.Label(pane, text='全局快捷键（点输入框直接按组合键录入，BackSpace 清空）',
+    ttk.Label(pane, text=t('auto_hk_hdr'),
               font=('Microsoft YaHei UI', 11, 'bold')).pack(anchor='w')
 
     hk_notice_var = tk.StringVar(value='')
@@ -158,21 +163,21 @@ def open_automation_dialog(app):
         registered = getattr(app.tray, 'hotkeys_registered', set())
         for action in HOTKEY_ACTIONS:
             spec = app.hotkeys.get(action, '')
-            hk_vars[action].set(spec or '未设置')
+            hk_vars[action].set(spec or t('auto_hk_not_set'))
             if not spec:
-                hk_status_vars[action].set('未启用')
+                hk_status_vars[action].set(t('auto_hk_disabled'))
             elif action in conflicts:
-                hk_status_vars[action].set('⚠ 已被其他程序占用')
+                hk_status_vars[action].set(t('auto_hk_conflict'))
             elif HOTKEY_IDS[action] in registered:
-                hk_status_vars[action].set('✓ 已生效')
+                hk_status_vars[action].set(t('auto_hk_active'))
             else:
-                hk_status_vars[action].set('轮询监听')
+                hk_status_vars[action].set(t('auto_hk_polling'))
 
     def set_action_hotkey(action, new_spec):
         if new_spec:
             for other in HOTKEY_ACTIONS:
                 if other != action and app.hotkeys.get(other) == new_spec:
-                    hk_notice_var.set(f'组合键 {new_spec} 已被「{HOTKEY_LABELS[other]}」使用，请先清空或换一个组合')
+                    hk_notice_var.set(t('auto_hk_dup', spec=new_spec, label=hotkey_label(other)))
                     refresh_hotkey_statuses()
                     return
         hk_notice_var.set('')
@@ -184,7 +189,7 @@ def open_automation_dialog(app):
     def _begin_capture(action):
         if hasattr(app.tray, 'suspend_hotkeys'):
             app.tray.suspend_hotkeys()
-        hk_vars[action].set('请按下组合键…')
+        hk_vars[action].set(t('auto_hk_press'))
 
     def _end_capture():
         if hasattr(app.tray, 'resume_hotkeys'):
@@ -214,7 +219,7 @@ def open_automation_dialog(app):
         formatted = format_hotkey_from_vk(ctrl=ctrl, alt=alt, shift=shift, win=win,
                                           vk=getattr(event, 'keycode', 0), keysym=keysym)
         if not formatted:
-            hk_notice_var.set('请使用「Ctrl/Alt/Shift/Win + 字母/数字/功能键」，或单独按 F1–F12')
+            hk_notice_var.set(t('auto_hk_invalid'))
             return 'break'
         set_action_hotkey(action, formatted)
         w.focus_set()
@@ -223,8 +228,8 @@ def open_automation_dialog(app):
     for action in HOTKEY_ACTIONS:
         row = ttk.Frame(pane)
         row.pack(fill='x', pady=3)
-        ttk.Label(row, text=HOTKEY_LABELS[action], width=14).pack(side='left')
-        var = hk_vars[action] = tk.StringVar(value=app.hotkeys.get(action, '') or '未设置')
+        ttk.Label(row, text=hotkey_label(action), width=hk_lbl_w).pack(side='left')
+        var = hk_vars[action] = tk.StringVar(value=app.hotkeys.get(action, '') or t('auto_hk_not_set'))
         ent = ttk.Entry(row, textvariable=var, width=18, justify='center')
         ent.pack(side='left', padx=(0, 6))
         ent.bind('<KeyPress>', lambda e, a=action: on_key_capture(a, e))
@@ -232,9 +237,10 @@ def open_automation_dialog(app):
         ent.bind('<FocusOut>', lambda _e: _end_capture())
         hk_entries[action] = ent
 
-        ttk.Button(row, text='清空', width=5, command=lambda a=action: set_action_hotkey(a, '')).pack(side='left', padx=(0, 8))
+        ttk.Button(row, text=t('auto_hk_clear'), width=6 if en else 5,
+                   command=lambda a=action: set_action_hotkey(a, '')).pack(side='left', padx=(0, 8))
         st_var = hk_status_vars[action] = tk.StringVar(value='')
-        ttk.Label(row, textvariable=st_var, width=18).pack(side='left')
+        ttk.Label(row, textvariable=st_var, width=24 if en else 18).pack(side='left')
 
     ttk.Label(pane, textvariable=hk_notice_var).pack(anchor='w', pady=(4, 4))
 
@@ -257,8 +263,8 @@ def open_automation_dialog(app):
     w.bind('<Destroy>', lambda e: app.tray.resume_hotkeys()
            if (e.widget is w and hasattr(app.tray, 'resume_hotkeys')) else None, add='+')
     w.protocol('WM_DELETE_WINDOW', close_dialog)
-    ttk.Button(footer, text='恢复默认热键', command=reset_default_hotkeys).pack(side='left')
-    ttk.Button(footer, text='完成（已自动保存）', command=close_dialog).pack(side='right')
+    ttk.Button(footer, text=t('auto_hk_reset'), command=reset_default_hotkeys).pack(side='left')
+    ttk.Button(footer, text=t('btn_done_autosave'), command=close_dialog).pack(side='right')
 
     refresh_status()
     refresh_hotkey_statuses()

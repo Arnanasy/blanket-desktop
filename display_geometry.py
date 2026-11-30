@@ -39,12 +39,13 @@ def list_monitors(work=True):
         ff = bounds(0, 0, work=False)
         items.append({'primary': True, 'rect': fb, 'full_rect': ff})
 
+    from i18n import t
     items.sort(key=lambda m: (not m['primary'], m['full_rect'][0], m['full_rect'][1]))
     for idx, item in enumerate(items, start=1):
         fl, ft, fr, fb = item['full_rect']
-        tag = '主屏 · ' if item['primary'] else ''
+        tag = t('mon_primary_tag') if item['primary'] else ''
         item['index'] = idx
-        item['label'] = f'显示器 {idx}（{tag}{fr - fl}×{fb - ft}）'
+        item['label'] = t('mon_label', idx=idx, tag=tag, w=fr - fl, h=fb - ft)
     return items
 
 

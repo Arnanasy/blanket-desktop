@@ -22,6 +22,7 @@ from win32 import (user32, kernel32, iphlpapi, ws2_32, toplevel_hwnd, add_exstyl
                    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
                    INVALID_HANDLE_VALUE, IcmpEchoReply, Memory,
                    Interface, InterfaceTable)
+from i18n import get_lang, opt_label, opt_value, t
 
 DEFAULT_PING_HOST = '223.5.5.5'
 PING_INTERVAL = 2.0          # Ping 采样间隔（秒），在后台线程执行不阻塞界面
@@ -293,7 +294,7 @@ class Sampler:
             except queue.Empty:
                 return
             if seq == self._ping_seq:
-                self._ping_text = f'{rtt} ms' if rtt is not None else '超时'
+                self._ping_text = f'{rtt} ms' if rtt is not None else t('mon_timeout')
             if seq == self._ping_active_seq:
                 self._ping_active_seq = None
 
@@ -327,8 +328,8 @@ class Sampler:
         if cfg.get('cpu'):
             times = [w.FILETIME() for _ in range(3)]
             percent = '—'
-            if kernel32.GetSystemTimes(*(c.byref(t) for t in times)):
-                idle, kernel_time, user = [(t.dwHighDateTime << 32) | t.dwLowDateTime for t in times]
+            if kernel32.GetSystemTimes(*(c.byref(ft) for ft in times)):
+                idle, kernel_time, user = [(ft.dwHighDateTime << 32) | ft.dwLowDateTime for ft in times]
                 total = kernel_time + user
                 if self.cpu and total > self.cpu[1]:
                     usage = 1 - (idle - self.cpu[0]) / (total - self.cpu[1])
@@ -341,11 +342,12 @@ class Sampler:
         if cfg.get('memory'):
             mem = Memory(length=c.sizeof(Memory))
             value = f'{mem.load}%' if kernel32.GlobalMemoryStatusEx(c.byref(mem)) else '—'
-            readings['memory'] = '内存    ' + value
+            readings['memory'] = t('mon_mem') + '    ' + value
 
         if cfg.get('temp'):
             temp = self.gpu.read()
-            readings['temp'] = f'温度    {temp}°C' if temp is not None else '温度    —'
+            lbl = t('mon_temp')
+            readings['temp'] = f'{lbl}    {temp}°C' if temp is not None else f'{lbl}    —'
 
         if cfg.get('net'):
             current = network()
@@ -367,7 +369,7 @@ class Sampler:
 
         if cfg.get('ping'):
             self._schedule_ping(cfg.get('ping_host', DEFAULT_PING_HOST), now)
-            readings['ping'] = '延迟    ' + self._ping_text
+            readings['ping'] = t('mon_ping') + '    ' + self._ping_text
 
         return readings
 
@@ -542,11 +544,11 @@ class SystemMonitor:
         cfg = self.cfg
         items = [
             ('cpu', 'CPU', cfg['cpu']),
-            ('memory', '内存', cfg['memory']),
-            ('temp', '温度', cfg['temp']),
+            ('memory', t('mon_mem'), cfg['memory']),
+            ('temp', t('mon_temp'), cfg['temp']),
             ('down', '↓', cfg['net']),
             ('up', '↑', cfg['net']),
-            ('ping', '延迟', cfg['ping']),
+            ('ping', t('mon_ping'), cfg['ping']),
         ]
         rows = []
         lines = []
@@ -686,18 +688,23 @@ class SystemMonitor:
             self.dialog.lift()
             return
         d = self.dialog = tk.Toplevel(self.widgets.root)
-        d.title('系统监控外观')
+        d.title(t('mon_dlg_title'))
         box = ttk.Frame(d, padding=14)
         box.pack()
         committed = self.widgets.cfg['monitor']
         self.cfg = committed.copy()
         variables = self.controls = {}
+        opt_canonicals = {'edge': VALID_EDGES, 'shape': VALID_SHAPES}
+
+        def read_var(k, var):
+            v = var.get()
+            return opt_value(v, opt_canonicals[k]) if k in opt_canonicals else v
 
         def finish(accept):
             if accept:
                 old_edge = committed.get('edge')
                 for key, var in variables.items():
-                    self.cfg[key] = var.get()
+                    self.cfg[key] = read_var(key, var)
                 self.cfg['ping_host'] = self.cfg.get('ping_host', '').strip() or DEFAULT_PING_HOST
                 if not any(self.cfg[key] for key in ('cpu', 'memory', 'temp', 'net', 'ping')):
                     self.cfg['cpu'] = True
@@ -713,7 +720,7 @@ class SystemMonitor:
             self.apply()
             if accept and self.visible and 'position' not in self.cfg:
                 wx, wy = self._pos if self._layered else (self.win.winfo_x(), self.win.winfo_y())
-                l, t, r, b = self.bounds(wx, wy, work=True)
+                l, t_, r, b = self.bounds(wx, wy, work=True)
                 w_px, _h_px = self._window_size()
                 nx = l + 5 if self.cfg['edge'] == '左' else r - w_px - 5
                 self.place(nx, wy)
@@ -731,26 +738,28 @@ class SystemMonitor:
             if self.dialog is not d:
                 return
             for k, var in variables.items():
-                self.cfg[k] = var.get()
+                self.cfg[k] = read_var(k, var)
             if not any(self.cfg[k] for k in ('cpu', 'memory', 'temp', 'net', 'ping')):
                 variables['cpu'].set(True)
                 self.cfg['cpu'] = True
             self.apply()
             self._notify_pin_ui()
 
-        for key, title, choices in [('edge', '呼出边缘', ['左', '右']),
-                                    ('shape', '背景样式', ['圆角', '方形', '透明'])]:
+        lbl_w = 14 if get_lang() == 'en' else 12
+        for key, title_key, choices in [('edge', 'mon_edge', list(VALID_EDGES)),
+                                        ('shape', 'mon_shape', list(VALID_SHAPES))]:
             row = ttk.Frame(box)
             row.pack(fill='x')
-            ttk.Label(row, text=title, width=12).pack(side='left')
-            variables[key] = tk.StringVar(value=self.cfg[key])
-            cb = ttk.Combobox(row, textvariable=variables[key], values=choices, state='readonly', width=9)
+            ttk.Label(row, text=t(title_key), width=lbl_w).pack(side='left')
+            variables[key] = tk.StringVar(value=opt_label(self.cfg[key]))
+            cb = ttk.Combobox(row, textvariable=variables[key],
+                              values=[opt_label(c) for c in choices], state='readonly', width=12 if get_lang() == 'en' else 9)
             cb.pack()
             cb.bind('<<ComboboxSelected>>', change)
 
-        for key, title, lo, hi in [('size', '字号', 9, 48), ('alpha', '不透明度', 30, 100)]:
+        for key, title_key, lo, hi in [('size', 'mon_size', 9, 48), ('alpha', 'mon_alpha', 30, 100)]:
             variables[key] = tk.IntVar(value=self.cfg[key])
-            tk.Scale(box, label=title, from_=lo, to=hi, orient='horizontal',
+            tk.Scale(box, label=t(title_key), from_=lo, to=hi, orient='horizontal',
                      variable=variables[key], command=change).pack(fill='x')
 
         def choose(key):
@@ -759,34 +768,34 @@ class SystemMonitor:
                 variables[key].set(color)
                 change()
 
-        for key, title in [('fg', '文字颜色'), ('bg', '卡片颜色')]:
+        for key, title_key in [('fg', 'mon_fg'), ('bg', 'mon_bg')]:
             variables[key] = tk.StringVar(master=d, value=self.cfg[key])
-            ttk.Button(box, text=title, command=lambda k=key: choose(k)).pack(fill='x')
+            ttk.Button(box, text=t(title_key), command=lambda k=key: choose(k)).pack(fill='x')
 
-        for key, title in [('cpu', 'CPU'), ('memory', '内存'), ('temp', '显卡温度'),
-                           ('net', '上传与下载'), ('ping', '网络延迟 (Ping)'),
-                           ('pinned', '固定显示'), ('over_fullscreen', '全屏 / 游戏时保持置顶')]:
+        for key, title_key in [('cpu', 'mon_chk_cpu'), ('memory', 'mon_chk_mem'), ('temp', 'mon_chk_temp'),
+                               ('net', 'mon_chk_net'), ('ping', 'mon_chk_ping'),
+                               ('pinned', 'mon_chk_pinned'), ('over_fullscreen', 'mon_chk_over_fs')]:
             variables[key] = tk.BooleanVar(value=self.cfg[key])
-            ttk.Checkbutton(box, text=title, variable=variables[key], command=change).pack(anchor='w')
+            ttk.Checkbutton(box, text=t(title_key), variable=variables[key], command=change).pack(anchor='w')
 
         ping_row = ttk.Frame(box)
         ping_row.pack(fill='x', pady=(4, 0))
-        ttk.Label(ping_row, text='延迟目标', width=10).pack(side='left')
+        ttk.Label(ping_row, text=t('mon_ping_host'), width=10).pack(side='left')
         variables['ping_host'] = tk.StringVar(value=self.cfg['ping_host'])
         ttk.Entry(ping_row, textvariable=variables['ping_host'], width=14).pack(side='left', fill='x', expand=True)
 
         def reset_default():
             for k, val in self.defaults.items():
                 if k in variables:
-                    variables[k].set(val)
+                    variables[k].set(opt_label(val) if k in opt_canonicals else val)
             change()
 
-        ttk.Label(box, text='提示：Ctrl+滚轮调大小 · Shift+滚轮调不透明度').pack(pady=(5, 2))
-        ttk.Label(box, text='与启动栏共用右边缘时，监控占上半段。').pack(pady=(0, 4))
+        ttk.Label(box, text=t('mon_hint1')).pack(pady=(5, 2))
+        ttk.Label(box, text=t('mon_hint2')).pack(pady=(0, 4))
         actions = ttk.Frame(box)
         actions.pack(fill='x', pady=6)
-        ttk.Button(actions, text='恢复默认', command=reset_default).pack(side='left')
-        ttk.Button(actions, text='完成（已自动保存）', command=lambda: finish(True)).pack(side='right')
+        ttk.Button(actions, text=t('btn_reset_default'), command=reset_default).pack(side='left')
+        ttk.Button(actions, text=t('btn_done_autosave'), command=lambda: finish(True)).pack(side='right')
 
     def raise_(self):
         """将监控窗口保持在所有普通/无边框全屏窗口最顶层，且不抢焦点。"""
